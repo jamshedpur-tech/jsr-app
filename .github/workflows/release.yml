@@ -1,0 +1,354 @@
+# Release pipeline for jamshedpur.tech (T0.4).
+#
+# - Tag push `v*`: builds + pushes linux/arm64 backend images to GHCR as
+#   `:<tag>` and `:latest`, builds the Android release APK/AAB, enforces the
+#   < 10 MB AAB budget, and publishes a GitHub Release with the Android
+#   artifacts and a changelog.
+# - workflow_dispatch: same image + Android builds (images tagged with the
+#   optional `tag` input, or `sha-<short>` when empty, plus `:latest`);
+#   no GitHub Release is created.
+#
+# Optional Android signing secrets (all four required to sign; otherwise the
+# build falls back to unsigned artifacts with a warning):
+#   ANDROID_KEYSTORE_B64, ANDROID_KEYSTORE_PASSWORD,
+#   ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+# Signing is applied through AGP's `android.injected.signing.*` properties,
+# and `ANDROID_KEYSTORE_PATH` is exported for build scripts that read env vars.
+
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag to publish (default: sha-<short>). `latest` is always pushed too."
+        required: false
+        type: string
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAMESPACE: jamshedpur-tech
+  # Release gate from AGENTS.md: arm64 .aab must stay under 10 MB (decimal).
+  AAB_MAX_BYTES: "10000000"
+
+jobs:
+  build-backend-images:
+    name: image (${{ matrix.service }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [core-api, gateway-ws, media-worker, notify-worker]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute image tags and labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/jsr-${{ matrix.service }}
+          flavor: |
+            latest=false
+          tags: |
+            type=ref,event=tag
+            type=raw,value=${{ inputs.tag }},enable=${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' }}
+            type=sha,prefix=sha-,format=short,enable=${{ github.event_name == 'workflow_dispatch' && inputs.tag == '' }}
+            type=raw,value=latest
+          labels: |
+            org.opencontainers.image.title=jsr-${{ matrix.service }}
+
+      - name: Build and push linux/arm64 image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          file: backend/services/${{ matrix.service }}/Dockerfile
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+
+  build-android-release:
+    name: android release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+      version: ${{ steps.version.outputs.version }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: mobile
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Resolve release version
+        id: version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            version="${GITHUB_REF_NAME}"
+          elif [[ "${EVENT_NAME}" == "workflow_dispatch" && -n "${INPUT_TAG}" ]]; then
+            version="${INPUT_TAG}"
+          else
+            version="sha-${GITHUB_SHA::7}"
+          fi
+          if [[ ! "${version}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid version/tag '${version}' (allowed: [A-Za-z0-9._-], max 128 chars)"
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure optional release signing
+        id: signing
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_B64}" && -n "${ANDROID_KEYSTORE_PASSWORD}" \
+                && -n "${ANDROID_KEY_ALIAS}" && -n "${ANDROID_KEY_PASSWORD}" ]]; then
+            keystore="${RUNNER_TEMP}/jsr-release.keystore"
+            umask 077
+            printf '%s' "${ANDROID_KEYSTORE_B64}" | base64 --decode > "${keystore}"
+            echo "ANDROID_KEYSTORE_PATH=${keystore}" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Release signing enabled."
+          else
+            if [[ -n "${ANDROID_KEYSTORE_B64}${ANDROID_KEYSTORE_PASSWORD}${ANDROID_KEY_ALIAS}${ANDROID_KEY_PASSWORD}" ]]; then
+              echo "::warning::Android signing secrets are only partially set; building UNSIGNED release artifacts."
+            else
+              echo "::notice::Android signing secrets not set; building UNSIGNED release artifacts."
+            fi
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build release APK and AAB
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          signing_args=()
+          if [[ "${SIGNED}" == "true" ]]; then
+            signing_args=(
+              "-Pandroid.injected.signing.store.file=${ANDROID_KEYSTORE_PATH}"
+              "-Pandroid.injected.signing.store.password=${ANDROID_KEYSTORE_PASSWORD}"
+              "-Pandroid.injected.signing.key.alias=${ANDROID_KEY_ALIAS}"
+              "-Pandroid.injected.signing.key.password=${ANDROID_KEY_PASSWORD}"
+            )
+          fi
+          ./gradlew --stacktrace \
+            :androidApp:assembleRelease \
+            :androidApp:bundleRelease \
+            "${signing_args[@]}"
+
+      - name: Remove decoded keystore
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: rm -f jsr-release.keystore
+
+      - name: Collect artifacts and enforce AAB size budget
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dist="${GITHUB_WORKSPACE}/dist"
+          mkdir -p "${dist}"
+
+          aabs=(androidApp/build/outputs/bundle/release/*.aab)
+          apks=(androidApp/build/outputs/apk/release/*.apk)
+          if [[ ${#aabs[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one release .aab, found ${#aabs[@]}"
+            exit 1
+          fi
+          if [[ ${#apks[@]} -eq 0 ]]; then
+            echo "::error::No release .apk found"
+            exit 1
+          fi
+
+          suffix=""
+          [[ "${SIGNED}" == "true" ]] || suffix="-unsigned"
+          aab_out="${dist}/jsr-${VERSION}-release${suffix}.aab"
+          cp "${aabs[0]}" "${aab_out}"
+          for apk in "${apks[@]}"; do
+            name="$(basename "${apk}" .apk)"
+            name="${name#androidApp-}"
+            name="${name%-unsigned}"
+            cp "${apk}" "${dist}/jsr-${VERSION}-${name}${suffix}.apk"
+          done
+
+          aab_bytes="$(stat -c %s "${aab_out}")"
+          {
+            echo "### Android release artifacts (${VERSION})"
+            echo ""
+            echo "| File | Bytes |"
+            echo "|---|---|"
+            for f in "${dist}"/*; do
+              echo "| $(basename "${f}") | $(stat -c %s "${f}") |"
+            done
+            echo ""
+            echo "AAB budget: ${aab_bytes} / ${AAB_MAX_BYTES} bytes. Signed: ${SIGNED}."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if (( aab_bytes >= AAB_MAX_BYTES )); then
+            echo "::error::AAB size ${aab_bytes} bytes is not under the ${AAB_MAX_BYTES}-byte (10 MB) release budget"
+            exit 1
+          fi
+          echo "AAB size OK: ${aab_bytes} bytes (< ${AAB_MAX_BYTES})"
+
+      - name: Upload APK + AAB
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-release
+          path: |
+            dist/*.apk
+            dist/*.aab
+          if-no-files-found: error
+          retention-days: 30
+
+      # R8 mapping stays a private workflow artifact (not attached to the public release).
+      - name: Upload R8 mapping
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-r8-mapping
+          path: mobile/androidApp/build/outputs/mapping/release/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  github-release:
+    name: github release
+    needs: [build-backend-images, build-android-release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout (full history for changelog)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download Android artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-release
+          path: dist
+
+      - name: Generate changelog
+        env:
+          TAG: ${{ github.ref_name }}
+          SIGNED: ${{ needs.build-android-release.outputs.signed }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          set -euo pipefail
+          prev="$(git describe --tags --abbrev=0 --match 'v*' "${TAG}^" 2>/dev/null || true)"
+          if [[ -n "${prev}" ]]; then
+            range="${prev}..${TAG}"
+          else
+            range="${TAG}"
+          fi
+          {
+            echo "## Changes"
+            echo ""
+            git log --no-merges --pretty='format:- %s (%h)' "${range}"
+            echo ""
+            if [[ -n "${prev}" ]]; then
+              echo ""
+              echo "**Full diff:** ${REPO_URL}/compare/${prev}...${TAG}"
+            fi
+            echo ""
+            echo "## Container images (linux/arm64)"
+            echo ""
+            for svc in core-api gateway-ws media-worker notify-worker; do
+              echo "- \`${REGISTRY}/${IMAGE_NAMESPACE}/jsr-${svc}:${TAG}\` (also \`:latest\`)"
+            done
+            echo ""
+            echo "## Android"
+            echo ""
+            if [[ "${SIGNED}" == "true" ]]; then
+              echo "APK and AAB are release-signed."
+            else
+              echo "APK and AAB are **unsigned** (signing secrets were not configured)."
+            fi
+          } > "${RUNNER_TEMP}/release-notes.md"
+          cat "${RUNNER_TEMP}/release-notes.md"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          notes="${RUNNER_TEMP}/release-notes.md"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --notes-file "${notes}"
+          else
+            prerelease=()
+            [[ "${TAG}" == *-* ]] && prerelease=(--prerelease)
+            gh release create "${TAG}" dist/* \
+              --verify-tag \
+              --title "${TAG}" \
+              --notes-file "${notes}" \
+              "${prerelease[@]}"
+          fi
