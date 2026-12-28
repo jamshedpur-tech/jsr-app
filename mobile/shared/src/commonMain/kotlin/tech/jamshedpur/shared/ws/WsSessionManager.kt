@@ -1,0 +1,240 @@
+package tech.jamshedpur.shared.ws
+
+import jsr.v1.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import tech.jamshedpur.shared.network.TokenStorage
+import kotlin.random.Random
+import kotlin.time.TimeSource
+
+enum class WsConnectionState { DISCONNECTED, CONNECTING, AUTHENTICATING, LIVE, DRAINING, BACKOFF }
+
+/** One manager per login. The supplied scope owns the connection and drain timer. */
+class WsSessionManager(
+    private val scope: CoroutineScope,
+    private val transport: WsTransport,
+    private val tokens: TokenStorage,
+    private val jitterMs: (Long) -> Long = { Random.nextLong(it / 5 + 1) },
+    private val nowMs: () -> Long = monotonicClock(),
+) {
+    private val status = MutableStateFlow(WsConnectionState.DISCONNECTED)
+    private val frames = MutableSharedFlow<ServerFrame>(extraBufferCapacity = 64)
+    private val resync = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    private val latency = MutableStateFlow<Long?>(null)
+    val state = status.asStateFlow()
+    val events = frames.asSharedFlow()
+    val resyncRequired = resync.asSharedFlow()
+    val latencyMs = latency.asStateFlow()
+
+    // Lifecycle calls may join the worker. The worker only takes the short-lived data lock.
+    private val lifecycle = Mutex()
+    private var worker: Job? = null
+    private var drain: Job? = null
+    private var wanted = false
+    private val data = Mutex()
+    private var phase = WsConnectionState.DISCONNECTED
+    private var draining = false
+    private var outbound: Channel<ClientFrame>? = null
+    private var seq = 0
+    private var subscribedChannelIds = emptySet<Long>()
+    private var lastTyping: Long? = null
+    private var retryAt = 0L
+
+    private fun transition(next: WsConnectionState) {
+        phase = next
+        status.value = if (draining) WsConnectionState.DRAINING else next
+    }
+
+    suspend fun connect() = lifecycle.withLock {
+        wanted = true
+        start()
+    }
+
+    private suspend fun start() {
+        drain?.cancel()
+        drain = null
+        data.withLock {
+            draining = false
+            transition(phase)
+        }
+        if (worker?.isActive != true) worker = scope.launch { runSession() }
+    }
+
+    suspend fun disconnect() = lifecycle.withLock {
+        wanted = false
+        drain?.cancel()
+        drain = null
+        stop()
+    }
+
+    private suspend fun stop() {
+        worker?.cancelAndJoin()
+        worker = null
+        data.withLock {
+            draining = false
+            transition(WsConnectionState.DISCONNECTED)
+        }
+    }
+
+    suspend fun onAppBackgrounded() = lifecycle.withLock {
+        if (!wanted || drain != null) return@withLock
+        data.withLock {
+            draining = true
+            transition(phase)
+        }
+        drain = scope.launch {
+            delay(5_000)
+            lifecycle.withLock {
+                ensureActive()
+                stop()
+            }
+        }
+    }
+
+    suspend fun onAppForegrounded() = lifecycle.withLock {
+        if (wanted) start()
+    }
+
+    /** Replace the desired set, including while offline. */
+    suspend fun subscribeChannels(ids: Set<Long>) = data.withLock {
+        val snapshot = ids.toSet()
+        if (outbound != null) enqueue { subscription(it, snapshot) }
+        subscribedChannelIds = snapshot
+    }
+
+    private fun subscription(seq: Int, ids: Set<Long>) =
+        ClientFrame(seq, subscribe = SubscribeChannelsRequest(ids.toList()))
+
+    /** Returns the correlation sequence once queued. Offline or full queues fail immediately. */
+    suspend fun sendMessage(req: SendMessageRequest): Int = data.withLock {
+        enqueue { ClientFrame(it, send_message = req) }
+    }
+
+    suspend fun sendAckRead(channelId: Long, messageId: Long) {
+        data.withLock { enqueue { ClientFrame(it, ack_read = AckReadRequest(channelId, messageId)) } }
+    }
+
+    suspend fun sendTyping(channelId: Long) = data.withLock {
+        val now = nowMs()
+        if (lastTyping?.let { now - it < 3_000 } == true) return@withLock
+        enqueue { ClientFrame(it, typing = TypingPulse(channelId)) }
+        lastTyping = now
+    }
+
+    // Allocate and enqueue under the same lock so concurrent callers preserve wire order.
+    private fun enqueue(build: (Int) -> ClientFrame): Int {
+        val queue = checkNotNull(outbound) { "WebSocket is offline" }
+        check(queue.trySend(build(++seq)).isSuccess) { "WebSocket queue full" }
+        return seq
+    }
+
+    private suspend fun runSession() {
+        var backoff = 1_000L
+        try {
+            while (currentCoroutineContext().isActive) {
+                if (retryAt > nowMs()) {
+                    data.withLock { transition(WsConnectionState.BACKOFF) }
+                    delay(retryAt - nowMs())
+                }
+                status.first { it != WsConnectionState.DRAINING }
+                data.withLock { transition(WsConnectionState.CONNECTING) }
+                var signal: ForceResync? = null
+                var socket: WsTransport.Connection? = null
+                try {
+                    socket = transport.open()
+                    val auth = authenticate(socket)
+                    backoff = 1_000L
+                    live(socket, auth)
+                } catch (closed: WsTransport.Closed) {
+                    if (closed.code == 4008) signal = ForceResync(closed.reason.ifBlank { "4008" })
+                } catch (forced: Resync) {
+                    signal = forced.request
+                } catch (_: Exception) {
+                    currentCoroutineContext().ensureActive()
+                } finally {
+                    val retry = currentCoroutineContext().isActive
+                    if (retry) {
+                        val minimum = signal?.retry_after_ms?.toUInt()?.toLong() ?: 0L
+                        val wait = (backoff + jitterMs(backoff)).coerceIn(1, 30_000)
+                        retryAt = nowMs() + maxOf(minimum, wait)
+                        backoff = minOf(backoff * 2, 30_000)
+                    }
+                    withContext(NonCancellable) {
+                        data.withLock {
+                            outbound = null
+                            latency.value = null
+                            if (retry) transition(WsConnectionState.BACKOFF)
+                        }
+                        try {
+                            withTimeoutOrNull(1_000) { socket?.close() }
+                        } catch (_: Exception) {
+                            // A failed socket may already be closed.
+                        }
+                    }
+                }
+                signal?.let { resync.emit(it.reason) }
+            }
+        } finally {
+            withContext(NonCancellable) {
+                data.withLock { transition(WsConnectionState.DISCONNECTED) }
+            }
+        }
+    }
+
+    private class Resync(val request: ForceResync) : Exception()
+
+    private suspend fun receive(socket: WsTransport.Connection): ServerFrame {
+        val frame = socket.receive()
+        frame.force_resync?.let { throw Resync(it) }
+        return frame
+    }
+
+    private suspend fun authenticate(socket: WsTransport.Connection): AuthOk = withTimeout(5_000) {
+        val credentials = checkNotNull(tokens.read())
+        val request = data.withLock {
+            transition(WsConnectionState.AUTHENTICATING)
+            ClientFrame(++seq, auth = AuthRequest(credentials.accessToken, credentials.deviceId))
+        }
+        socket.send(request)
+        checkNotNull(receive(socket).auth_ok) { "Expected AuthOk" }
+    }
+
+    private suspend fun live(socket: WsTransport.Connection, auth: AuthOk) = coroutineScope {
+        val queue = Channel<ClientFrame>(64)
+        data.withLock {
+            outbound = queue
+            if (subscribedChannelIds.isNotEmpty()) enqueue { subscription(it, subscribedChannelIds) }
+            transition(WsConnectionState.LIVE)
+        }
+        launch {
+            try {
+                for (frame in queue) socket.send(frame)
+            } catch (cancelled: CancellationException) {
+                // Transport-local cancellation must also stop the reader and heartbeat.
+                ensureActive()
+                throw IllegalStateException("Socket writer cancelled", cancelled)
+            }
+        }
+        launch {
+            val interval = auth.heartbeat_interval_ms.toUInt().toLong().takeIf { it > 0 } ?: 30_000L
+            while (isActive) {
+                delay(interval)
+                data.withLock { enqueue { ClientFrame(it, ping = PingFrame(nowMs())) } }
+            }
+        }
+        while (isActive) {
+            val frame = withTimeout(45_000) { receive(socket) }
+            frame.pong?.let { latency.value = (nowMs() - it.client_time_ms).coerceAtLeast(0) }
+            // A stalled subscriber must not suspend the watchdog or silently lose deltas.
+            if (!frames.tryEmit(frame)) throw Resync(ForceResync("slow consumer"))
+        }
+    }
+}
+
+private fun monotonicClock(): () -> Long {
+    val origin = TimeSource.Monotonic.markNow()
+    return { origin.elapsedNow().inWholeMilliseconds }
+}
