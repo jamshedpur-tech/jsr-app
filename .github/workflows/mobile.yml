@@ -51,7 +51,7 @@ jobs:
             echo "gradlew=$(has mobile/gradlew)"
             echo "shared=$(has mobile/shared)"
             echo "composeApp=$(has mobile/composeApp)"
-            echo "androidApp=$(has mobile/androidApp)"
+            echo "androidApp=$(has mobile/androidApp/src/main/AndroidManifest.xml)"
           } >> "$GITHUB_OUTPUT"
           if [[ ! -e mobile/gradlew ]]; then
             echo "::notice::mobile/gradlew not found; skipping mobile checks until the Gradle project lands."
@@ -83,7 +83,7 @@ jobs:
             echo "::notice::mobile/shared not found; skipping :shared tasks."
           fi
           if [[ "$HAS_COMPOSE_APP" == "true" ]]; then
-            tasks+=(:composeApp:compileDebugKotlinAndroid)
+            tasks+=(:composeApp:compileKotlinJvm :composeApp:compileAndroidMain)
           else
             echo "::notice::mobile/composeApp not found; skipping :composeApp tasks."
           fi
