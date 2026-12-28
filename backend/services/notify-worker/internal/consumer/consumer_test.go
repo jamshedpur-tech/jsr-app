@@ -27,11 +27,12 @@ type fakeMsg struct {
 	data      []byte
 	delivered uint64
 
-	mu      sync.Mutex
-	acks    int
-	naks    []time.Duration
-	terms   []string
-	settled chan struct{}
+	mu       sync.Mutex
+	progress []time.Time
+	acks     int
+	naks     []time.Duration
+	terms    []string
+	settled  chan struct{}
 }
 
 func newMsg(t *testing.T, v any, delivered uint64) *fakeMsg {
@@ -49,6 +50,12 @@ func newMsg(t *testing.T, v any, delivered uint64) *fakeMsg {
 func (m *fakeMsg) Data() []byte { return m.data }
 func (m *fakeMsg) Metadata() (*jetstream.MsgMetadata, error) {
 	return &jetstream.MsgMetadata{NumDelivered: m.delivered}, nil
+}
+func (m *fakeMsg) InProgress() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.progress = append(m.progress, time.Now())
+	return nil
 }
 func (m *fakeMsg) Ack() error {
 	m.mu.Lock()
@@ -243,6 +250,67 @@ func TestAckAfterCoalescedFlush(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSlowFanoutRenewsUntilAck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ids := make([]int64, 1000)
+		for i := range ids {
+			ids[i] = int64(i + 2)
+		}
+		c := coalesce.New(func(context.Context, coalesce.Group) error {
+			time.Sleep(500 * time.Millisecond)
+			return nil
+		}, coalesce.Options{})
+		p := &Processor{Filter: passFilter{}, Buffer: c, Log: quiet}
+		m := newMsg(t, push(ids...), 1)
+		start := time.Now()
+		p.Handle(t.Context(), m)
+		time.Sleep(AckWait + time.Second)
+		synctest.Wait()
+		if len(m.settled) != 0 {
+			t.Fatal("settled before the last delivery")
+		}
+		time.Sleep(2 * AckWait)
+		synctest.Wait()
+		if acks, naks, terms := m.outcome(); acks != 1 || len(naks)+len(terms) != 0 {
+			t.Fatalf("acks=%d naks=%v terms=%v", acks, naks, terms)
+		}
+		want := []time.Time{start.Add(10 * time.Second), start.Add(20 * time.Second), start.Add(30 * time.Second)}
+		if !slices.Equal(m.progress, want) {
+			t.Fatalf("progress = %v, want %v", m.progress, want)
+		}
+	})
+}
+
+func TestPartialFailureRetriesOnlyFailedRecipient(t *testing.T) {
+	for _, failures := range []int{1, MaxDeliver} {
+		synctest.Test(t, func(t *testing.T) {
+			attempts := map[int64]int{}
+			c := coalesce.New(func(_ context.Context, g coalesce.Group) error {
+				attempts[g.UserID]++
+				if g.UserID == 3 && attempts[3] <= failures {
+					return errors.New("fcm 503")
+				}
+				return nil
+			}, coalesce.Options{MaxConcurrency: 1})
+			p := &Processor{Filter: passFilter{}, Buffer: c, Log: quiet}
+			m := newMsg(t, push(2, 3), 1)
+			p.Handle(t.Context(), m)
+			time.Sleep(2 * AckWait)
+			synctest.Wait()
+			if attempts[2] != 1 || attempts[3] != min(failures+1, MaxDeliver) {
+				t.Fatalf("attempts = %v", attempts)
+			}
+			acks, naks, terms := m.outcome()
+			if len(naks) != 0 || acks+len(terms) != 1 || (acks == 1) != (failures < MaxDeliver) {
+				t.Fatalf("acks=%d naks=%v terms=%v", acks, naks, terms)
+			}
+			if len(m.progress) > 1 {
+				t.Fatalf("unexpected progress calls: %v", m.progress)
+			}
+		})
+	}
 }
 
 func TestFlushFailureNaksAllContributors(t *testing.T) {

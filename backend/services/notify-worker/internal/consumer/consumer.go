@@ -4,8 +4,9 @@
 //
 // A JetStream message is acked only after every coalesced group it
 // contributed to has been delivered, so a crash while notifications are
-// buffered leads to redelivery instead of loss. Failed deliveries are
-// NAKed with a delay; JetStream gives up after MaxDeliver attempts.
+// buffered leads to redelivery instead of loss. Partial failures retry
+// only failed recipients locally. Whole-request failures are NAKed with
+// a delay. Both paths use the same MaxDeliver attempt budget.
 package consumer
 
 import (
@@ -99,7 +100,7 @@ func (p *Processor) Handle(ctx context.Context, msg jetstream.Msg) {
 	res, err := p.Filter.Filter(fctx, push.CommunityID, push.RecipientIDs)
 	cancel()
 	if err != nil {
-		p.retry(ctx, msg, push, err)
+		p.retry(ctx, msg, push, err, 0)
 		return
 	}
 	log.DebugContext(ctx, "push request filtered",
@@ -111,7 +112,44 @@ func (p *Processor) Handle(ctx context.Context, msg jetstream.Msg) {
 	}
 
 	l := &latch{p: p, msg: msg, push: push, remaining: len(res.Deliver)}
-	for i, uid := range res.Deliver {
+	l.mu.Lock()
+	l.timer = time.AfterFunc(AckWait/3, l.renew)
+	l.mu.Unlock()
+	l.dispatch(res.Deliver)
+}
+
+// One timer per pending message covers the coalescing window, time waiting
+// for a delivery slot, and any local retries.
+type latch struct {
+	p    *Processor
+	msg  jetstream.Msg
+	push event.Push
+
+	mu        sync.Mutex
+	timer     *time.Timer
+	remaining int
+	failed    []int64
+	retries   int
+	bufferErr error
+	cause     error
+	succeeded bool
+}
+
+func (l *latch) renew() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.timer == nil {
+		return
+	}
+	if err := l.msg.InProgress(); err != nil {
+		l.p.logger().Warn("push progress failed", "message_id", l.push.MessageID, "err", err)
+	}
+	l.timer.Reset(AckWait / 3)
+}
+
+func (l *latch) dispatch(ids []int64) {
+	push := l.push
+	for i, uid := range ids {
 		n := coalesce.Notification{
 			Kind:        push.Kind,
 			UserID:      uid,
@@ -121,45 +159,54 @@ func (p *Processor) Handle(ctx context.Context, msg jetstream.Msg) {
 			SenderName:  push.SenderName,
 			Body:        push.Body,
 		}
-		if err := p.Buffer.Add(n, l.done); err != nil {
-			// Shutting down: the recipients not buffered yet count as
-			// failed so the message is redelivered after restart.
-			l.fail(len(res.Deliver)-i, err)
+		if err := l.p.Buffer.Add(n, func(err error) { l.done(uid, 1, err) }); err != nil {
+			// No callbacks will arrive for the remaining recipients.
+			l.done(0, len(ids)-i, err)
 			return
 		}
 	}
 }
 
-// latch acks msg once every recipient's group has been flushed.
-type latch struct {
-	p    *Processor
-	msg  jetstream.Msg
-	push event.Push
-
-	mu        sync.Mutex
-	remaining int
-	err       error
-}
-
-func (l *latch) done(err error) { l.fail(1, err) }
-
-func (l *latch) fail(n int, err error) {
+func (l *latch) done(uid int64, count int, err error) {
 	l.mu.Lock()
-	l.remaining -= n
-	if err != nil && l.err == nil {
-		l.err = err
+	defer l.mu.Unlock()
+	// Recipient IDs are positive. Zero marks a rejected buffer suffix.
+	if uid == 0 {
+		l.bufferErr = err
+	} else if err != nil {
+		l.failed = append(l.failed, uid)
+		l.cause = err
+	} else {
+		l.succeeded = true
 	}
-	finished, ferr := l.remaining == 0, l.err
-	l.mu.Unlock()
-	if !finished {
+	l.remaining -= count
+	if l.remaining != 0 {
 		return
 	}
+
 	ctx := context.Background()
-	if ferr != nil {
-		l.p.retry(ctx, l.msg, l.push, ferr)
-		return
+	if l.bufferErr == nil && l.succeeded && len(l.failed) > 0 {
+		// A NAK would replay successful pushes. Keep the original pending
+		// and spend its remaining delivery attempts on the failed subset.
+		if deliveries(l.msg)+l.retries < l.p.maxDeliver() {
+			ids := l.failed
+			l.failed = nil
+			l.remaining = len(ids)
+			l.retries++
+			time.AfterFunc(l.p.retryDelay(), func() { l.dispatch(ids) })
+			return
+		}
 	}
-	l.p.ack(ctx, l.msg)
+	l.timer.Stop()
+	l.timer = nil
+	switch {
+	case l.bufferErr != nil:
+		l.p.retry(ctx, l.msg, l.push, l.bufferErr, 0)
+	case len(l.failed) > 0:
+		l.p.retry(ctx, l.msg, l.push, l.cause, l.retries)
+	default:
+		l.p.ack(ctx, l.msg)
+	}
 }
 
 func (p *Processor) ack(ctx context.Context, msg jetstream.Msg) {
@@ -168,18 +215,32 @@ func (p *Processor) ack(ctx context.Context, msg jetstream.Msg) {
 	}
 }
 
-// retry NAKs msg with a delay, or terminates it on its final delivery.
-func (p *Processor) retry(ctx context.Context, msg jetstream.Msg, push event.Push, cause error) {
-	log := p.logger()
-	maxDeliver := p.MaxDeliver
-	if maxDeliver <= 0 {
-		maxDeliver = MaxDeliver
+func (p *Processor) maxDeliver() int {
+	if p.MaxDeliver > 0 {
+		return p.MaxDeliver
 	}
-	var delivered uint64
+	return MaxDeliver
+}
+
+func (p *Processor) retryDelay() time.Duration {
+	if p.RetryDelay > 0 {
+		return p.RetryDelay
+	}
+	return RetryDelay
+}
+
+func deliveries(msg jetstream.Msg) int {
 	if md, err := msg.Metadata(); err == nil {
-		delivered = md.NumDelivered
+		return int(md.NumDelivered)
 	}
-	if delivered >= uint64(maxDeliver) {
+	return 1
+}
+
+// retry NAKs msg with a delay, or terminates it on its final attempt.
+func (p *Processor) retry(ctx context.Context, msg jetstream.Msg, push event.Push, cause error, retries int) {
+	log := p.logger()
+	delivered := deliveries(msg) + retries
+	if delivered >= p.maxDeliver() {
 		log.ErrorContext(ctx, "giving up on push request",
 			"message_id", push.MessageID, "deliveries", delivered, "err", cause)
 		if err := msg.TermWithReason("max deliveries reached"); err != nil {
@@ -187,10 +248,7 @@ func (p *Processor) retry(ctx context.Context, msg jetstream.Msg, push event.Pus
 		}
 		return
 	}
-	delay := p.RetryDelay
-	if delay <= 0 {
-		delay = RetryDelay
-	}
+	delay := p.retryDelay()
 	log.WarnContext(ctx, "push request failed; will retry",
 		"message_id", push.MessageID, "deliveries", delivered, "retry_in", delay, "err", cause)
 	if err := msg.NakWithDelay(delay); err != nil {

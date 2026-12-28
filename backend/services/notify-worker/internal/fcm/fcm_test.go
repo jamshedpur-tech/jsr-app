@@ -36,25 +36,29 @@ var testKey = sync.OnceValue(func() *rsa.PrivateKey {
 	return k
 })
 
+func keyPEM(label string, der []byte) string {
+	return string(pem.EncodeToMemory(&pem.Block{Type: strings.ToUpper(label), Bytes: der}))
+}
+
 func pkcs8PEM(t *testing.T, key any) string {
 	t.Helper()
 	der, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	return keyPEM("private key", der)
 }
 
 func credsJSON(t *testing.T, tokenURI, project string) []byte {
 	t.Helper()
-	b, _ := json.Marshal(map[string]string{
-		"type":           "service_account",
-		"project_id":     project,
-		"private_key_id": "kid-123",
-		"private_key":    pkcs8PEM(t, testKey()),
-		"client_email":   "push@jsr-test.iam.gserviceaccount.com",
-		"token_uri":      tokenURI,
+	b, err := json.Marshal(serviceAccount{
+		Type: "service_account", ProjectID: project, PrivateKeyID: "kid-123",
+		PrivateKey: pkcs8PEM(t, testKey()), ClientEmail: "push@jsr-test.iam.gserviceaccount.com",
+		TokenURI: tokenURI,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return b
 }
 
@@ -375,27 +379,30 @@ func TestNewHTTPSenderValidation(t *testing.T) {
 	}
 
 	ecKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	pkcs1 := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(testKey())}))
-	mk := func(mut func(m map[string]string)) []byte {
-		m := map[string]string{"type": "service_account", "client_email": "a@b", "private_key": pkcs8PEM(t, testKey())}
-		mut(m)
-		b, _ := json.Marshal(m)
+	pkcs1 := keyPEM("RSA private key", x509.MarshalPKCS1PrivateKey(testKey()))
+	mk := func(accountType, email, key, project string) []byte {
+		t.Helper()
+		b, err := json.Marshal(serviceAccount{Type: accountType, ClientEmail: email, PrivateKey: key, ProjectID: project})
+		if err != nil {
+			t.Fatal(err)
+		}
 		return b
 	}
-	if _, err := NewHTTPSender(mk(func(m map[string]string) { m["private_key"] = pkcs1 }), "p"); err != nil {
+	const account = "service_account"
+	if _, err := NewHTTPSender(mk(account, "a@b", pkcs1, ""), "p"); err != nil {
 		t.Fatalf("PKCS#1 key rejected: %v", err)
 	}
+	key := pkcs8PEM(t, testKey())
+	malformed := keyPEM("private key", []byte{0, 0, 0})
 	bad := map[string][]byte{
-		"not json":   []byte("{"),
-		"wrong type": mk(func(m map[string]string) { m["type"] = "authorized_user" }),
-		"no email":   mk(func(m map[string]string) { delete(m, "client_email") }),
-		"no key":     mk(func(m map[string]string) { delete(m, "private_key") }),
-		"not pem":    mk(func(m map[string]string) { m["private_key"] = "abc" }),
-		"garbage der": mk(func(m map[string]string) {
-			m["private_key"] = "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
-		}),
-		"ec key":       mk(func(m map[string]string) { m["private_key"] = pkcs8PEM(t, ecKey) }),
-		"no project":   mk(func(map[string]string) {}),
+		"not json":     []byte("{"),
+		"wrong type":   mk("authorized_user", "a@b", key, "p"),
+		"no email":     mk(account, "", key, "p"),
+		"no key":       mk(account, "a@b", "", "p"),
+		"not pem":      mk(account, "a@b", "abc", "p"),
+		"garbage der":  mk(account, "a@b", malformed, "p"),
+		"ec key":       mk(account, "a@b", pkcs8PEM(t, ecKey), "p"),
+		"no project":   mk(account, "a@b", key, ""),
 		"empty object": []byte(`{}`),
 	}
 	for name, raw := range bad {
