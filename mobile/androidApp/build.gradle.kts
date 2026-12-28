@@ -31,13 +31,18 @@ android {
         debug {
             buildConfigField("String", "API_BASE_URL", "\"http://10.0.2.2:8080\"")
             buildConfigField("String", "WS_BASE_URL", "\"ws://10.0.2.2:8081\"")
+            buildConfigField("String", "MEDIA_BASE_URL", "\"http://10.0.2.2:8082\"")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
             buildConfigField("String", "API_BASE_URL", "\"https://api.jamshedpur.tech\"")
             buildConfigField("String", "WS_BASE_URL", "\"wss://ws.jamshedpur.tech\"")
+            buildConfigField("String", "MEDIA_BASE_URL", "\"https://api.jamshedpur.tech\"")
         }
     }
 
