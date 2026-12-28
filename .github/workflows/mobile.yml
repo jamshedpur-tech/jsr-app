@@ -108,22 +108,50 @@ jobs:
           limit="$SIZE_LIMIT_BYTES"
           apk_dir=androidApp/build/outputs/apk/release
           aab_dir=androidApp/build/outputs/bundle/release
+          metadata="$apk_dir/output-metadata.json"
 
-          apks=()
-          kind=""
-          if [[ -d "$apk_dir" ]]; then
-            mapfile -t apks < <(find "$apk_dir" -maxdepth 1 -type f -name '*arm64-v8a*.apk' | sort)
-            kind="arm64-v8a split APK"
-            if (( ${#apks[@]} == 0 )); then
-              # No ABI split: the universal APK is an upper bound on the arm64 download.
-              mapfile -t apks < <(find "$apk_dir" -maxdepth 1 -type f -name '*.apk' | sort)
-              kind="universal release APK"
-            fi
-          fi
-          if (( ${#apks[@]} == 0 )); then
-            echo "::error::No release APK found under mobile/$apk_dir"
+          # Select by AGP output metadata, never by "any *.apk": an x86/x86_64 split
+          # must not stand in for the arm64-v8a download.
+          if [[ ! -f "$metadata" ]]; then
+            echo "::error::mobile/$metadata not found; cannot identify the arm64-v8a or universal release APK."
             exit 1
           fi
+          echo "Release APK outputs (from $metadata):"
+          jq -r '.elements[] | "  \(.outputFile)  type=\(.type // "?")  abi=\([.filters[]? | select(.filterType == "ABI") | .value] | join(",") | if . == "" then "none" else . end)"' "$metadata"
+
+          mapfile -t apks < <(jq -r '.elements[]
+            | select(any(.filters[]?; .filterType == "ABI" and .value == "arm64-v8a"))
+            | .outputFile' "$metadata" | sed '/^$/d')
+          kind="arm64-v8a split APK"
+          if (( ${#apks[@]} == 0 )); then
+            # No ABI filter on the output: a universal APK is an upper bound on the arm64 download.
+            mapfile -t apks < <(jq -r '.elements[]
+              | select([.filters[]? | select(.filterType == "ABI")] | length == 0)
+              | .outputFile' "$metadata" | sed '/^$/d')
+            kind="universal release APK"
+          fi
+          if (( ${#apks[@]} == 0 )); then
+            echo "::error::No arm64-v8a or universal release APK in mobile/$metadata (only other ABI splits were built). Enable the arm64-v8a split or a universal APK."
+            exit 1
+          fi
+
+          # Verify each selected APK really carries arm64-v8a code: if it has native
+          # libraries, lib/arm64-v8a/ must be among them.
+          verified=()
+          for name in "${apks[@]}"; do
+            apk="$apk_dir/$name"
+            if [[ ! -f "$apk" ]]; then
+              echo "::error::mobile/$metadata lists $name but mobile/$apk does not exist"
+              exit 1
+            fi
+            abis="$(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u | paste -sd, -)"
+            if [[ -n "$abis" && ",$abis," != *",arm64-v8a,"* ]]; then
+              echo "::error file=mobile/$apk::$kind has native libraries only for [$abis], not arm64-v8a"
+              exit 1
+            fi
+            echo "Selected $kind $apk (native ABIs: ${abis:-none, ABI-independent})"
+            verified+=("$apk")
+          done
 
           {
             echo "### Android release size (limit $limit bytes)"
@@ -133,7 +161,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           fail=0
-          for apk in "${apks[@]}"; do
+          for apk in "${verified[@]}"; do
             size="$(stat -c %s "$apk")"
             mib="$(awk -v s="$size" 'BEGIN { printf "%.3f", s / 1048576 }')"
             if (( size < limit )); then

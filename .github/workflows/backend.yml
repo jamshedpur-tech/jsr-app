@@ -98,17 +98,91 @@ jobs:
       - name: go version
         run: go version && go env GOWORK
 
+      # `./...` at backend/ fails with "directory prefix . does not contain modules
+      # listed in go.work" because there is no root go.mod, so every tool below
+      # runs inside each go.work member instead.
+      - name: List go.work modules
+        id: modules
+        run: |
+          set -euo pipefail
+          list="$RUNNER_TEMP/go-modules.txt"
+          go work edit -json \
+            | jq -r '.Use // [] | .[].DiskPath' \
+            | while IFS= read -r p; do realpath -m --relative-to=. "$p"; done \
+            | sort -u > "$list"
+
+          missing=0
+          while IFS= read -r mod; do
+            if [[ ! -f "$mod/go.mod" ]]; then
+              echo "::error file=backend/go.work::go.work lists $mod but backend/$mod/go.mod does not exist"
+              missing=1
+            fi
+          done < "$list"
+
+          # A go.mod that is not in go.work would be silently skipped by this job.
+          while IFS= read -r gomod; do
+            mod="$(realpath -m --relative-to=. "$(dirname "$gomod")")"
+            if ! grep -qxF "$mod" "$list"; then
+              echo "::warning file=backend/$mod/go.mod::backend/$mod is a Go module but is not listed in backend/go.work; it is not vetted or tested."
+            fi
+          done < <(find . -name go.mod -not -path '*/vendor/*' -not -path '*/testdata/*')
+
+          count="$(wc -l < "$list" | tr -d ' ')"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          if (( count == 0 )); then
+            echo "::notice::backend/go.work has no use directives; skipping vet, govulncheck and tests."
+          else
+            echo "go.work modules ($count):"
+            sed 's/^/  /' "$list"
+          fi
+          exit "$missing"
+
       - name: go vet
-        run: go vet ./...
+        if: steps.modules.outputs.count != '0'
+        env:
+          MODULES: ${{ steps.modules.outputs.list }}
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r mod; do
+            echo "::group::go vet ./... ($mod)"
+            (cd "$mod" && go vet ./...) || { echo "::error::go vet failed in backend/$mod"; fail=1; }
+            echo "::endgroup::"
+          done < "$MODULES"
+          exit "$fail"
 
       - name: Install govulncheck
+        if: steps.modules.outputs.count != '0'
         run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
 
       - name: govulncheck
-        run: govulncheck ./...
+        if: steps.modules.outputs.count != '0'
+        env:
+          MODULES: ${{ steps.modules.outputs.list }}
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r mod; do
+            echo "::group::govulncheck ./... ($mod)"
+            (cd "$mod" && govulncheck ./...) || { echo "::error::govulncheck failed in backend/$mod"; fail=1; }
+            echo "::endgroup::"
+          done < "$MODULES"
+          exit "$fail"
 
       - name: go test -race -cover
-        run: go test -race -cover ./...
+        if: steps.modules.outputs.count != '0'
+        env:
+          MODULES: ${{ steps.modules.outputs.list }}
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r mod; do
+            echo "::group::go test -race -cover ./... ($mod)"
+            (cd "$mod" && go test -race -cover ./...) || { echo "::error::go test failed in backend/$mod"; fail=1; }
+            echo "::endgroup::"
+          done < "$MODULES"
+          exit "$fail"
 
   integration:
     name: integration tests
