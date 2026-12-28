@@ -40,7 +40,7 @@ import tech.jamshedpur.app.ui.theme.Xs
 
 private val ThumbSize = 72.dp
 
-/** Room above/right of the thumbnail so the 48dp remove target does not cover the image. */
+/** Extra space above and at the end of the thumbnail for the remove badge. */
 private val BadgeOverhang = 12.dp
 private val ThumbShape = RoundedCornerShape(10.dp)
 private val RemoveBadgeSize = 22.dp
@@ -85,8 +85,10 @@ private fun PendingThumbnail(
     onRemove: () -> Unit,
     onRetry: (() -> Unit)?,
 ) {
-    Box(Modifier.size(ThumbSize + BadgeOverhang)) {
-        val retryable = attachment.failed && onRetry != null
+    val retryable = attachment.failed && onRetry != null
+    // Reserve a separate column for Remove when the whole thumbnail handles Retry.
+    val endSpace = if (retryable) Xs + MinTouchTarget else BadgeOverhang
+    Box(Modifier.size(width = ThumbSize + endSpace, height = ThumbSize + BadgeOverhang)) {
         Box(
             Modifier
                 .align(Alignment.BottomStart)
@@ -103,7 +105,7 @@ private fun PendingThumbnail(
                         Modifier.clickable(
                             onClickLabel = "Retry upload",
                             role = Role.Button,
-                            onClick = { onRetry?.invoke() },
+                            onClick = onRetry,
                         )
                     } else {
                         Modifier
