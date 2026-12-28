@@ -3,6 +3,7 @@ module github.com/jamshedpur-tech/jsr-app/backend/pkg
 go 1.27
 
 require (
+	aidanwoods.dev/go-paseto v1.6.0
 	github.com/klauspost/compress v1.20.0
 	github.com/nats-io/nats.go v1.56.0
 	github.com/valkey-io/valkey-go v1.0.81
@@ -10,7 +11,6 @@ require (
 )
 
 require (
-	aidanwoods.dev/go-paseto v1.6.0 // indirect
 	aidanwoods.dev/go-result v0.3.1 // indirect
 	github.com/nats-io/nkeys v0.4.16 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
