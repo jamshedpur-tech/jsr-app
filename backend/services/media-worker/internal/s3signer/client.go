@@ -19,6 +19,9 @@ import (
 
 const TTL = 60 * time.Second
 
+// PutIfNoneMatch is the required If-None-Match value on every presigned PUT.
+const PutIfNoneMatch = "*"
+
 var ErrMissing = errors.New("object missing")
 
 type Client struct {
@@ -91,8 +94,14 @@ func escape(key string) string {
 	return strings.NewReplacer("+", "%20", "%2F", "/").Replace(url.QueryEscape(key))
 }
 
-func (c *Client) sign(base, method, key, headers, names string, now time.Time) string {
+func (c *Client) sign(base, method, key, headers string, now time.Time) string {
 	u, _ := url.Parse(base + "/" + escape(key)) // base validated by FromEnv
+	names := "host"
+	headers += "host:" + u.Host + "\n"
+	if method == http.MethodPut {
+		names = "content-length;content-type;host;if-none-match"
+		headers += "if-none-match:" + PutIfNoneMatch + "\n"
+	}
 	stamp := now.UTC().Format("20060102T150405Z")
 	day := stamp[:8]
 	scope := day + "/" + c.region + "/s3/aws4_request"
@@ -103,7 +112,7 @@ func (c *Client) sign(base, method, key, headers, names string, now time.Time) s
 		"X-Amz-Expires":       {strconv.Itoa(int(TTL / time.Second))},
 		"X-Amz-SignedHeaders": {names},
 	}.Encode()
-	canonical := strings.Join([]string{method, u.EscapedPath(), query, headers + "host:" + u.Host + "\n", names, "UNSIGNED-PAYLOAD"}, "\n")
+	canonical := strings.Join([]string{method, u.EscapedPath(), query, headers, names, "UNSIGNED-PAYLOAD"}, "\n")
 	toSign := fmt.Sprintf("AWS4-HMAC-SHA256\n%s\n%s\n%x", stamp, scope, sha256.Sum256([]byte(canonical)))
 	k := []byte("AWS4" + c.secret)
 	for _, part := range []string{day, c.region, "s3", "aws4_request"} {
@@ -115,11 +124,11 @@ func (c *Client) sign(base, method, key, headers, names string, now time.Time) s
 
 func (c *Client) PresignPut(key, mime string, size int64, now time.Time) (upload, public string, expires time.Time) {
 	headers := fmt.Sprintf("content-length:%d\ncontent-type:%s\n", size, mime)
-	return c.sign(c.upload, "PUT", key, headers, "content-length;content-type;host", now), c.public + "/" + escape(key), now.Truncate(time.Second).Add(TTL)
+	return c.sign(c.upload, "PUT", key, headers, now), c.public + "/" + escape(key), now.Truncate(time.Second).Add(TTL)
 }
 
 func (c *Client) request(ctx context.Context, method, key, interval string) (*http.Response, error) {
-	target := c.sign(c.internal, method, key, "", "host", time.Now())
+	target := c.sign(c.internal, method, key, "", time.Now())
 	req, err := http.NewRequestWithContext(ctx, method, target, nil)
 	if err != nil {
 		return nil, err

@@ -41,12 +41,13 @@ func TestSigV4(t *testing.T) {
 		t.Fatal(raw, public, expires)
 	}
 	q := u.Query()
-	for k, v := range map[string]string{"Algorithm": "AWS4-HMAC-SHA256", "Credential": "example/20260102/auto/s3/aws4_request", "Date": "20260102T030405Z", "Expires": "60", "SignedHeaders": "content-length;content-type;host"} {
+	for k, v := range map[string]string{"Algorithm": "AWS4-HMAC-SHA256", "Credential": "example/20260102/auto/s3/aws4_request", "Date": "20260102T030405Z", "Expires": "60", "SignedHeaders": "content-length;content-type;host;if-none-match"} {
 		if q.Get("X-Amz-"+k) != v {
 			t.Errorf("%s: %s", k, raw)
 		}
 	}
-	if len(q.Get("X-Amz-Signature")) != 64 {
+	// Fixed canonical request includes if-none-match:* immediately after host.
+	if q.Get("X-Amz-Signature") != "e7f60e8b957560af0003bb596b00711a914ed530ee59e20d7faed3bda7d2eb69" {
 		t.Fatal(raw)
 	}
 	for _, change := range []struct {

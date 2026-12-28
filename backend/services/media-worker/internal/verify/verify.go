@@ -58,20 +58,25 @@ var errWritable = errors.New("upload URL still active")
 func (w Worker) Verify(ctx context.Context, key string) (time.Duration, error) {
 	var delay time.Duration
 	err := w.Rows.Resolve(ctx, key, false, func(mime string, age time.Duration) (bool, error) {
-		// Do not approve an object while its presigned PUT can still replace it.
+		// Avoid deleting a spoof while the URL still permits new PUT starts.
 		if age < s3signer.TTL {
 			delay = s3signer.TTL - age + time.Second
 			return false, errWritable
 		}
 		header, err := w.Objects.GetRange(ctx, key, 0, 511)
-		if err != nil && !errors.Is(err, s3signer.ErrMissing) {
+		if err != nil {
 			return false, err
 		}
-		if detected, ok := DetectAllowedImageMagic(header); err == nil && ok && detected == mime {
+		if detected, ok := DetectAllowedImageMagic(header); ok && detected == mime {
 			return true, nil
 		}
 		return false, w.Objects.DeleteObject(ctx, key)
 	})
+	// Resolve rolls back on ErrMissing. Ack the job and leave the pending
+	// row for the reaper in case an in-flight PUT completes after the GET.
+	if errors.Is(err, s3signer.ErrMissing) {
+		return 0, nil
+	}
 	if errors.Is(err, errWritable) {
 		return delay, nil
 	}

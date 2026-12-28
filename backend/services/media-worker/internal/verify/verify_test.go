@@ -45,14 +45,15 @@ func TestMagic(t *testing.T) {
 }
 
 type fake struct {
-	age                        time.Duration
-	body, mime                 string
-	getErr, deleteErr          error
-	fetched, deleted, verified bool
+	age                                    time.Duration
+	body, mime                             string
+	getErr, deleteErr                      error
+	fetched, deleted, verified, rowDeleted bool
 }
 
 func (f *fake) Resolve(_ context.Context, _ string, _ bool, fn func(string, time.Duration) (bool, error)) error {
 	ok, err := fn(f.mime, f.age)
+	f.rowDeleted = err == nil && !ok
 	f.verified = ok
 	return err
 }
@@ -67,6 +68,15 @@ func (f *fake) DeleteObject(_ context.Context, key string) error {
 	f.deleted = key == "key"
 	return f.deleteErr
 }
+
+func TestMissingObjectPreservesPendingRow(t *testing.T) {
+	f := &fake{age: 2 * time.Minute, getErr: s3signer.ErrMissing}
+	delay, err := (Worker{f, f}).Verify(t.Context(), "key")
+	if err != nil || delay != 0 || !f.fetched || f.deleted || f.verified || f.rowDeleted {
+		t.Fatalf("expected ack with pending row, got delay=%v err=%v state=%+v", delay, err, f)
+	}
+}
+
 func TestVerify(t *testing.T) {
 	for _, data := range append(spoofs, avif, webp) {
 		f := &fake{age: time.Minute, body: data, mime: "image/webp"}
@@ -80,7 +90,7 @@ func TestVerify(t *testing.T) {
 		get, del       error
 		deleted, retry bool
 	}{
-		{s3signer.ErrMissing, nil, true, false}, {transient, nil, false, true}, {nil, transient, true, true},
+		{transient, nil, false, true}, {nil, transient, true, true},
 	} {
 		f := &fake{age: time.Hour, getErr: tc.get, deleteErr: tc.del}
 		_, err := (Worker{f, f}).Verify(t.Context(), "key")
