@@ -1,6 +1,7 @@
 package tech.jamshedpur.app.ui.auth
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,7 +34,8 @@ fun OnboardingProfileScreen(state: AuthUiState, onAction: (AuthAction) -> Unit) 
         val handleValid = validHandle.matches(state.handle)
         val showError = state.handle.isNotEmpty() && !handleValid
         AuthField(
-            "Handle", state.handle, !state.busy, KeyboardType.Ascii,
+            "Handle", state.handle, !state.busy,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
             invalid = showError, prefix = { Text("@", color = MoltenAmber) },
         ) {
             onAction(AuthAction.HandleChanged(it.removePrefix("@").lowercase()))
@@ -44,7 +46,10 @@ fun OnboardingProfileScreen(state: AuthUiState, onAction: (AuthAction) -> Unit) 
             style = MaterialTheme.typography.bodyMedium,
         )
         Text("Locality & role · Optional", Modifier.padding(top = Xl), style = MessageAuthor)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(Sm)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Sm),
+            verticalArrangement = Arrangement.spacedBy(Sm),
+        ) {
             for (place in listOf("Bistupur", "Sakchi", "NIT JSR")) {
                 val selected = state.locality == place
                 FilterChip(

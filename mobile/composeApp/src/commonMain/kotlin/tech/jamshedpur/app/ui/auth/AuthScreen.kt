@@ -2,6 +2,7 @@ package tech.jamshedpur.app.ui.auth
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -17,6 +18,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -101,14 +103,23 @@ private fun Landing(state: AuthUiState, send: (AuthAction) -> Unit, showDev: Boo
         style = MessageBody, color = TextSecondary, textAlign = TextAlign.Center,
     )
     OledCard(Modifier.fillMaxWidth().shadow(12.dp, CardShape)) {
-        AuthField("Email", state.email, !state.busy, KeyboardType.Email) {
+        val canRequestOtp = !state.busy && state.email.isNotBlank()
+        AuthField(
+            "Email", state.email, !state.busy,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Email, imeAction = ImeAction.Done, autoCorrectEnabled = false,
+            ),
+            keyboardActions = KeyboardActions(onDone = {
+                if (canRequestOtp) send(AuthAction.RequestOtp)
+            }),
+        ) {
             send(AuthAction.EmailChanged(it.trim()))
         }
         AuthError(state.error)
         Spacer(Modifier.height(Lg))
         OledPrimaryButton(
-            "Continue with Email OTP", { send(AuthAction.RequestOtp) }, Modifier.fillMaxWidth(),
-            enabled = !state.busy && state.email.isNotBlank(),
+            "Get Email Code", { send(AuthAction.RequestOtp) }, Modifier.fillMaxWidth(),
+            enabled = canRequestOtp,
         )
         Row(Modifier.padding(vertical = Lg), verticalAlignment = Alignment.CenterVertically) {
             HorizontalDivider(Modifier.weight(1f), color = HairlineBorder)
@@ -163,7 +174,8 @@ internal fun AuthField(
     label: String,
     value: String,
     enabled: Boolean,
-    keyboard: KeyboardType = KeyboardType.Text,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     invalid: Boolean = false,
     prefix: (@Composable () -> Unit)? = null,
     onChange: (String) -> Unit,
@@ -171,7 +183,7 @@ internal fun AuthField(
     OutlinedTextField(
         value, onChange, Modifier.fillMaxWidth().heightIn(min = 56.dp),
         enabled = enabled, label = { Text(label) }, prefix = prefix, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = keyboard), isError = invalid,
+        keyboardOptions = keyboardOptions, keyboardActions = keyboardActions, isError = invalid,
         shape = BubbleShape,
         colors = OutlinedTextFieldDefaults.colors(
             focusedContainerColor = SurfaceSlate, unfocusedContainerColor = SurfaceSlate,
