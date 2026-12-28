@@ -5,4 +5,5 @@ use (
 	./pkg
 	./services/core-api
 	./services/gateway-ws
+	./services/media-worker
 )
