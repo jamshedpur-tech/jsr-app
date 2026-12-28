@@ -8,7 +8,9 @@ plugins {
 kotlin {
     android {
         namespace = "tech.jamshedpur.shared"
-        compileSdk = 35
+        compileSdk {
+            version = release(37) { minorApiLevel = 1 }
+        }
         minSdk = 23
     }
     jvm()
@@ -54,6 +56,7 @@ wire {
 sqldelight {
     databases {
         create("JsrDatabase") {
+            dialect("app.cash.sqldelight:sqlite-3-24-dialect:2.4.1")
             packageName.set("tech.jamshedpur.shared.db")
             verifyMigrations.set(true)
             schemaOutputDirectory.set(layout.projectDirectory.dir("src/commonMain/sqldelight/databases"))

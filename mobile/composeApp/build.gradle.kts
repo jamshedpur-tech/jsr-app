@@ -8,7 +8,9 @@ plugins {
 kotlin {
     android {
         namespace = "tech.jamshedpur.app.ui"
-        compileSdk = 35
+        compileSdk {
+            version = release(37) { minorApiLevel = 1 }
+        }
         minSdk = 23
     }
     jvm()

@@ -10,12 +10,14 @@ if (file("google-services.json").isFile) {
 
 android {
     namespace = "tech.jamshedpur.app"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "tech.jamshedpur.app"
         minSdk = 23
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
     }

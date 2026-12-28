@@ -4,7 +4,9 @@ plugins {
 
 android {
     namespace = "tech.jamshedpur.app.voice"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     defaultConfig {
         minSdk = 23
     }

@@ -5,12 +5,14 @@ plugins {
 
 android {
     namespace = "tech.jamshedpur.app.baselineprofile"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
     targetProjectPath = ":androidApp"
 
     defaultConfig {
         minSdk = 28
-        targetSdk = 35
+        targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 }
