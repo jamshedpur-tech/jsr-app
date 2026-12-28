@@ -580,6 +580,92 @@ func TestReadyzTimeout(t *testing.T) {
 	}
 }
 
+// serveReadyz runs /readyz in a goroutine and fails the test if it does not
+// respond within limit. It returns the response and the elapsed time.
+func serveReadyz(t *testing.T, ctx context.Context, h http.Handler, limit time.Duration) (*httptest.ResponseRecorder, time.Duration) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	start := time.Now()
+	go func() {
+		defer close(done)
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(ctx))
+	}()
+	select {
+	case <-done:
+	case <-time.After(limit):
+		t.Fatalf("/readyz did not respond within %v", limit)
+	}
+	return rec, time.Since(start)
+}
+
+func assertFailed(t *testing.T, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status %d, want 503; body %s", rec.Code, rec.Body)
+	}
+	var body struct {
+		Status string   `json:"status"`
+		Failed []string `json:"failed"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Status != "unavailable" || strings.Join(body.Failed, ",") != want {
+		t.Fatalf("body = %s, want failed %q", rec.Body, want)
+	}
+}
+
+// Regression for the cross-model review on PR #12: a check that outlives the
+// deadline (here: waits for cancellation, then stays blocked before returning
+// nil) must not hold /readyz open or turn into a late 200.
+func TestReadyzStuckCheckReturns503BeforeRelease(t *testing.T) {
+	release := make(chan struct{})
+	var stuckReturned atomic.Bool
+	t.Cleanup(func() { close(release) })
+
+	h := Health(
+		Check{Name: "nats", Fn: func(context.Context) error { return nil }},
+		Check{Name: "stuck", Fn: func(ctx context.Context) error {
+			<-ctx.Done()
+			<-release
+			stuckReturned.Store(true)
+			return nil
+		}},
+		Check{Name: "ignores-ctx", Fn: func(context.Context) error {
+			<-release
+			return nil
+		}},
+	)(http.NotFoundHandler())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	rec, _ := serveReadyz(t, ctx, h, ReadyTimeout)
+	if stuckReturned.Load() {
+		t.Fatal("stuck check returned before release")
+	}
+	assertFailed(t, rec, "stuck,ignores-ctx")
+}
+
+// A check that never honors ctx is cut off by ReadyTimeout itself.
+func TestReadyzEnforcesReadyTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits for the full ReadyTimeout")
+	}
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	h := Health(Check{Name: "hung", Fn: func(context.Context) error {
+		<-release
+		return nil
+	}})(http.NotFoundHandler())
+
+	rec, elapsed := serveReadyz(t, context.Background(), h, ReadyTimeout+time.Second)
+	if elapsed < ReadyTimeout {
+		t.Fatalf("responded after %v, before ReadyTimeout %v", elapsed, ReadyTimeout)
+	}
+	assertFailed(t, rec, "hung")
+}
+
 // fakeClock is a manually advanced clock for deterministic limiter tests.
 type fakeClock struct {
 	mu  sync.Mutex

@@ -308,7 +308,9 @@ const ReadyTimeout = 2 * time.Second
 // Health serves GET/HEAD /healthz (liveness: always 200 while the process
 // can serve HTTP) and /readyz (readiness: 200 only when every check passes
 // within ReadyTimeout, else 503 listing failed check names). Checks run
-// concurrently. Error details are not exposed. Other paths go to next.
+// concurrently; /readyz responds by the deadline even if a check ignores its
+// context, and an unfinished check is reported as failed. Error details are
+// not exposed. Other paths go to next.
 func Health(checks ...Check) Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -330,25 +332,66 @@ func Health(checks ...Check) Middleware {
 	}
 }
 
+// runChecks runs checks concurrently and returns the names of checks that
+// failed, panicked, or had not finished when ctx (bounded by ReadyTimeout)
+// expired, in declaration order. It never waits past the deadline: a check
+// that ignores ctx keeps running in its own goroutine and its late result is
+// discarded into the buffered channel.
 func runChecks(ctx context.Context, checks []Check) []string {
+	if len(checks) == 0 {
+		return nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, ReadyTimeout)
 	defer cancel()
-	errs := make([]error, len(checks))
-	var wg sync.WaitGroup
+
+	type result struct {
+		i   int
+		err error
+	}
+	// Buffered to len(checks) so abandoned checks never block on send.
+	results := make(chan result, len(checks))
 	for i, c := range checks {
-		wg.Go(func() {
+		go func() {
+			var err error
 			defer func() {
 				if v := recover(); v != nil {
-					errs[i] = fmt.Errorf("panic: %v", v)
+					err = fmt.Errorf("panic: %v", v)
 				}
+				results <- result{i: i, err: err}
 			}()
-			errs[i] = c.Fn(ctx)
-		})
+			err = c.Fn(ctx)
+		}()
 	}
-	wg.Wait()
+
+	passed := make([]bool, len(checks))
+	record := func(res result) { passed[res.i] = res.err == nil }
+	pending := len(checks)
+wait:
+	for pending > 0 {
+		select {
+		case res := <-results:
+			record(res)
+			pending--
+		case <-ctx.Done():
+			break wait
+		}
+	}
+	// Keep results that were already delivered when the deadline won the
+	// select race; everything still outstanding counts as failed.
+drain:
+	for pending > 0 {
+		select {
+		case res := <-results:
+			record(res)
+			pending--
+		default:
+			break drain
+		}
+	}
+
 	var failed []string
-	for i, err := range errs {
-		if err != nil {
+	for i, ok := range passed {
+		if !ok {
 			failed = append(failed, checks[i].Name)
 		}
 	}
