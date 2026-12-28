@@ -49,9 +49,13 @@ services:
   nats:
     <<: *service
     image: nats:2-alpine
-    command: ["-js", "-sd", "/data", "-m", "8222"]
+    command: ["-c", "/etc/nats/nats.conf", "-m", "8222"]
     mem_limit: 192m
-    volumes: [jetstream:/data]
+    environment:
+      GOMEMLIMIT: 150MiB
+    volumes:
+      - jetstream:/data
+      - ./nats.conf:/etc/nats/nats.conf:ro,Z
     healthcheck:
       <<: *probe
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
@@ -69,7 +73,9 @@ services:
     <<: *service
     networks: [jsr_internal, edge]
     image: caddy:2-alpine
-    mem_limit: 128m
+    mem_limit: 448m
+    environment:
+      GOMEMLIMIT: 384MiB
     ulimits: {nofile: 1048576}
     ports: ["80:80", "443:443", "443:443/udp"]
     volumes:
@@ -84,6 +90,7 @@ services:
     mem_limit: 256m
     environment:
       <<: *env
+      GOMEMLIMIT: 200MiB
       PORT: "8080"
       PASETO_PRIVATE_KEY: ${PASETO_PRIVATE_KEY:-}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
@@ -97,6 +104,7 @@ services:
     ulimits: {nofile: 1048576}
     environment:
       <<: *env
+      GOMEMLIMIT: 320MiB
       PORT: "8081"
 
   media-worker:
@@ -106,6 +114,7 @@ services:
     mem_limit: 128m
     environment:
       <<: *env
+      GOMEMLIMIT: 96MiB
       PORT: "8082"
       R2_ENDPOINT: ${R2_ENDPOINT:-}
       R2_BUCKET: jsr-media
@@ -119,6 +128,7 @@ services:
     mem_limit: 128m
     environment:
       <<: *env
+      GOMEMLIMIT: 96MiB
       FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
       FCM_CREDENTIALS_JSON: ${FCM_CREDENTIALS_JSON:-}
 
