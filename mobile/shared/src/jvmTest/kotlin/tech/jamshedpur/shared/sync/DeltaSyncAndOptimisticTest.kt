@@ -37,6 +37,7 @@ class DeltaSyncAndOptimisticTest {
         val cursors = mutableListOf<Long>()
         val batches = mutableListOf<List<SyncChannelCursor>>()
         var syncPage: (Long) -> SyncChannelMessages = { SyncChannelMessages(7) }
+        var responseNonce: String? = null
         var status = HttpStatusCode.OK
         var history = listOf(message(10))
         val engine = MockEngine.create {
@@ -62,7 +63,7 @@ class DeltaSyncAndOptimisticTest {
                     "/v1/messages" -> {
                         val request = SendMessageRequest.ADAPTER.decode(req.body.toByteArray())
                         httpSends.add(request)
-                        respond(message(20, request.client_nonce).encode(), status)
+                        respond(message(20, responseNonce ?: request.client_nonce).encode(), status)
                     }
                     else -> error(req.url.toString())
                 }
@@ -200,6 +201,56 @@ class DeltaSyncAndOptimisticTest {
             runCurrent()
             assertEquals(nonce, f.httpSends.single().client_nonce)
             assertEquals(20L, f.store.observeMessages(7).first().first().server_id)
+        }
+    }
+
+    @Test
+    fun mismatchedFallbackNonceFailsWithoutEscapingTheSendCoroutine() = runTest {
+        Fixture(this).useFixture { f ->
+            f.live()
+            f.responseNonce = "unexpected"
+            val nonce = f.sync.queue.sendMessage(7, "draft")
+            advanceTimeBy(5_001)
+            runCurrent()
+            assertEquals(nonce, f.httpSends.single().client_nonce)
+            assertEquals("FAILED", f.store.transaction { selectMessage(7, nonce).executeAsOne().status })
+            assertNull(f.store.transaction { selectMessage(7, "unexpected").executeAsOneOrNull() })
+        }
+    }
+
+    @Test
+    fun liveTimeoutAndTransientHttpFailureAllowManualRetry() = runTest {
+        Fixture(this).useFixture { f ->
+            f.live()
+            for (status in listOf(HttpStatusCode.TooManyRequests, HttpStatusCode.ServiceUnavailable)) {
+                f.status = status
+                val nonce = f.sync.queue.sendMessage(7, "draft")
+                advanceTimeBy(5_001)
+                runCurrent()
+                assertEquals(WsConnectionState.LIVE, f.ws.state.value)
+                assertEquals(nonce, f.httpSends.last().client_nonce)
+                assertEquals("FAILED", f.store.transaction { selectMessage(7, nonce).executeAsOne().status })
+
+                f.sync.queue.retryMessage(7, nonce)
+                runCurrent()
+                assertEquals(2, f.sent.count { it.send_message?.client_nonce == nonce })
+                f.emit(ServerFrame(message_ack = MessageAck(0, nonce, 7, 10L + f.httpSends.size, 100)))
+                assertEquals("SENT", f.store.transaction { selectMessage(7, nonce).executeAsOne().status })
+            }
+        }
+    }
+
+    @Test
+    fun socketRateLimitAllowsRetryWithoutImmediateHttpFallback() = runTest {
+        Fixture(this).useFixture { f ->
+            f.live()
+            val nonce = f.sync.queue.sendMessage(7, "draft")
+            runCurrent()
+            val seq = f.sent.single { it.send_message != null }.seq
+            f.emit(ServerFrame(error = ErrorFrame(ErrorCode.ERROR_CODE_RATE_LIMITED, ref_seq = seq)))
+            advanceTimeBy(5_001)
+            assertEquals("FAILED", f.store.transaction { selectMessage(7, nonce).executeAsOne().status })
+            assertTrue(f.httpSends.isEmpty())
         }
     }
 

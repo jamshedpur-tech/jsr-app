@@ -64,7 +64,7 @@ class OptimisticSendQueue(
         lock.withLock {
             val outcome = when (error.code) {
                 ErrorCode.ERROR_CODE_FORBIDDEN, ErrorCode.ERROR_CODE_NOT_FOUND,
-                ErrorCode.ERROR_CODE_INVALID_ARGUMENT -> Outcome.REJECTED
+                ErrorCode.ERROR_CODE_INVALID_ARGUMENT, ErrorCode.ERROR_CODE_RATE_LIMITED -> Outcome.REJECTED
                 else -> Outcome.FALLBACK
             }
             sending.values.firstOrNull { it.seq == error.ref_seq }?.result?.complete(outcome)
@@ -73,55 +73,71 @@ class OptimisticSendQueue(
 
     private fun schedule(key: Pair<Long, String>) {
         scope.launch {
-            val attempt = Attempt()
-            lock.withLock {
-                sending[key]?.let {
-                    // A reconnect or manual retry can race the end of an HTTP attempt.
-                    it.retry = true
-                    return@launch
-                }
-                sending[key] = attempt
-            }
             try {
-                val request = pendingRequest(key) ?: return@launch
-                if (ws.state.value == WsConnectionState.LIVE) {
-                    val queued = try {
-                        lock.withLock { attempt.seq = ws.sendMessage(request) }
-                        true
-                    } catch (_: IllegalStateException) {
-                        false // Socket closed or its outbound buffer filled.
-                    }
-                    if (queued) {
-                        when (withTimeoutOrNull(ackTimeoutMs) { attempt.result.await() }) {
-                            Outcome.CONFIRMED -> return@launch
-                            Outcome.REJECTED -> {
-                                store.transaction { markFailed(key.first, key.second) }
-                                return@launch
-                            }
-                            Outcome.FALLBACK, null -> Unit
+                sendPending(key)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val failure = runCatching {
+                    store.transaction { markFailed(key.first, key.second) }
+                }.exceptionOrNull()
+                if (failure is CancellationException) throw failure
+            }
+        }
+    }
+
+    private suspend fun sendPending(key: Pair<Long, String>) {
+        val attempt = Attempt()
+        lock.withLock {
+            sending[key]?.let {
+                // A reconnect or manual retry can race the end of an HTTP attempt.
+                it.retry = true
+                return
+            }
+            sending[key] = attempt
+        }
+        try {
+            val request = pendingRequest(key) ?: return
+            if (ws.state.value == WsConnectionState.LIVE) {
+                val queued = try {
+                    lock.withLock { attempt.seq = ws.sendMessage(request) }
+                    true
+                } catch (_: IllegalStateException) {
+                    false // Socket closed or its outbound buffer filled.
+                }
+                if (queued) {
+                    when (withTimeoutOrNull(ackTimeoutMs) { attempt.result.await() }) {
+                        Outcome.CONFIRMED -> return
+                        Outcome.REJECTED -> {
+                            store.transaction { markFailed(key.first, key.second) }
+                            return
                         }
+                        Outcome.FALLBACK, null -> Unit
                     }
                 }
-                // A sync page or late frame may already have committed this nonce.
-                if (pendingRequest(key) == null) return@launch
-                val sent = try {
-                    api.sendMessage(request)
-                } catch (e: Exception) {
-                    ensureActive()
-                    if (e is ApiException && e.status.value in 400..499 &&
-                        e.status.value !in setOf(408, 425, 429)
-                    ) {
-                        store.transaction { markFailed(key.first, key.second) }
-                    }
-                    return@launch // Transient failures remain queued for the next LIVE transition.
+            }
+            // A sync page or late frame may already have committed this nonce.
+            if (pendingRequest(key) == null) return
+            val sent = try {
+                api.sendMessage(request)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                val permanent = e is ApiException && e.status.value in 400..499 &&
+                    e.status.value !in setOf(408, 425, 429)
+                // Only offline transient failures can wait for a future LIVE transition.
+                if (permanent || ws.state.value == WsConnectionState.LIVE) {
+                    store.transaction { markFailed(key.first, key.second) }
                 }
-                require(sent.channel_id == key.first && sent.client_nonce == key.second)
-                store.transaction { merge(sent) }
-            } finally {
-                withContext(NonCancellable) {
-                    lock.withLock { sending.remove(key) }
-                    if (attempt.retry) schedule(key)
-                }
+                return
+            }
+            require(sent.channel_id == key.first && sent.client_nonce == key.second)
+            store.transaction { merge(sent) }
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock { sending.remove(key) }
+                if (attempt.retry) schedule(key)
             }
         }
     }
