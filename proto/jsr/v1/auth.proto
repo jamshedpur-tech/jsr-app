@@ -58,17 +58,32 @@ message UpdateProfileRequest {
   optional string avatar_key = 3;
 }
 
+enum DevicePlatform {
+  DEVICE_PLATFORM_UNSPECIFIED = 0;
+  DEVICE_PLATFORM_ANDROID_FCM = 1;
+  DEVICE_PLATFORM_IOS_APNS = 2;
+}
+
 message RegisterDeviceRequest {
   string device_id = 1;
-  uint32 platform = 2; // 1 = Android FCM, 2 = iOS APNs.
+  DevicePlatform platform = 2;
   string push_token = 3;
+}
+
+enum ReportReason {
+  REPORT_REASON_UNSPECIFIED = 0;
+  REPORT_REASON_SPAM = 1;
+  REPORT_REASON_HARASSMENT = 2;
+  REPORT_REASON_NSFW = 3;
+  REPORT_REASON_IMPERSONATION = 4;
+  REPORT_REASON_OTHER = 5;
 }
 
 message CreateReportRequest {
   int64 target_user_id = 1;
   int64 channel_id = 2;
   int64 message_id = 3;
-  uint32 reason = 4;
+  ReportReason reason = 4;
   string notes = 5;
 }
 

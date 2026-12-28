@@ -21,6 +21,113 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type DevicePlatform int32
+
+const (
+	DevicePlatform_DEVICE_PLATFORM_UNSPECIFIED DevicePlatform = 0
+	DevicePlatform_DEVICE_PLATFORM_ANDROID_FCM DevicePlatform = 1
+	DevicePlatform_DEVICE_PLATFORM_IOS_APNS    DevicePlatform = 2
+)
+
+// Enum value maps for DevicePlatform.
+var (
+	DevicePlatform_name = map[int32]string{
+		0: "DEVICE_PLATFORM_UNSPECIFIED",
+		1: "DEVICE_PLATFORM_ANDROID_FCM",
+		2: "DEVICE_PLATFORM_IOS_APNS",
+	}
+	DevicePlatform_value = map[string]int32{
+		"DEVICE_PLATFORM_UNSPECIFIED": 0,
+		"DEVICE_PLATFORM_ANDROID_FCM": 1,
+		"DEVICE_PLATFORM_IOS_APNS":    2,
+	}
+)
+
+func (x DevicePlatform) Enum() *DevicePlatform {
+	p := new(DevicePlatform)
+	*p = x
+	return p
+}
+
+func (x DevicePlatform) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (DevicePlatform) Descriptor() protoreflect.EnumDescriptor {
+	return file_jsr_v1_auth_proto_enumTypes[0].Descriptor()
+}
+
+func (DevicePlatform) Type() protoreflect.EnumType {
+	return &file_jsr_v1_auth_proto_enumTypes[0]
+}
+
+func (x DevicePlatform) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use DevicePlatform.Descriptor instead.
+func (DevicePlatform) EnumDescriptor() ([]byte, []int) {
+	return file_jsr_v1_auth_proto_rawDescGZIP(), []int{0}
+}
+
+type ReportReason int32
+
+const (
+	ReportReason_REPORT_REASON_UNSPECIFIED   ReportReason = 0
+	ReportReason_REPORT_REASON_SPAM          ReportReason = 1
+	ReportReason_REPORT_REASON_HARASSMENT    ReportReason = 2
+	ReportReason_REPORT_REASON_NSFW          ReportReason = 3
+	ReportReason_REPORT_REASON_IMPERSONATION ReportReason = 4
+	ReportReason_REPORT_REASON_OTHER         ReportReason = 5
+)
+
+// Enum value maps for ReportReason.
+var (
+	ReportReason_name = map[int32]string{
+		0: "REPORT_REASON_UNSPECIFIED",
+		1: "REPORT_REASON_SPAM",
+		2: "REPORT_REASON_HARASSMENT",
+		3: "REPORT_REASON_NSFW",
+		4: "REPORT_REASON_IMPERSONATION",
+		5: "REPORT_REASON_OTHER",
+	}
+	ReportReason_value = map[string]int32{
+		"REPORT_REASON_UNSPECIFIED":   0,
+		"REPORT_REASON_SPAM":          1,
+		"REPORT_REASON_HARASSMENT":    2,
+		"REPORT_REASON_NSFW":          3,
+		"REPORT_REASON_IMPERSONATION": 4,
+		"REPORT_REASON_OTHER":         5,
+	}
+)
+
+func (x ReportReason) Enum() *ReportReason {
+	p := new(ReportReason)
+	*p = x
+	return p
+}
+
+func (x ReportReason) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ReportReason) Descriptor() protoreflect.EnumDescriptor {
+	return file_jsr_v1_auth_proto_enumTypes[1].Descriptor()
+}
+
+func (ReportReason) Type() protoreflect.EnumType {
+	return &file_jsr_v1_auth_proto_enumTypes[1]
+}
+
+func (x ReportReason) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ReportReason.Descriptor instead.
+func (ReportReason) EnumDescriptor() ([]byte, []int) {
+	return file_jsr_v1_auth_proto_rawDescGZIP(), []int{1}
+}
+
 // Private account data for the authenticated user.
 type UserProfile struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
@@ -559,7 +666,7 @@ func (x *UpdateProfileRequest) GetAvatarKey() string {
 type RegisterDeviceRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DeviceId      string                 `protobuf:"bytes,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
-	Platform      uint32                 `protobuf:"varint,2,opt,name=platform,proto3" json:"platform,omitempty"` // 1 = Android FCM, 2 = iOS APNs.
+	Platform      DevicePlatform         `protobuf:"varint,2,opt,name=platform,proto3,enum=jsr.v1.DevicePlatform" json:"platform,omitempty"`
 	PushToken     string                 `protobuf:"bytes,3,opt,name=push_token,json=pushToken,proto3" json:"push_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -602,11 +709,11 @@ func (x *RegisterDeviceRequest) GetDeviceId() string {
 	return ""
 }
 
-func (x *RegisterDeviceRequest) GetPlatform() uint32 {
+func (x *RegisterDeviceRequest) GetPlatform() DevicePlatform {
 	if x != nil {
 		return x.Platform
 	}
-	return 0
+	return DevicePlatform_DEVICE_PLATFORM_UNSPECIFIED
 }
 
 func (x *RegisterDeviceRequest) GetPushToken() string {
@@ -621,7 +728,7 @@ type CreateReportRequest struct {
 	TargetUserId  int64                  `protobuf:"varint,1,opt,name=target_user_id,json=targetUserId,proto3" json:"target_user_id,omitempty"`
 	ChannelId     int64                  `protobuf:"varint,2,opt,name=channel_id,json=channelId,proto3" json:"channel_id,omitempty"`
 	MessageId     int64                  `protobuf:"varint,3,opt,name=message_id,json=messageId,proto3" json:"message_id,omitempty"`
-	Reason        uint32                 `protobuf:"varint,4,opt,name=reason,proto3" json:"reason,omitempty"`
+	Reason        ReportReason           `protobuf:"varint,4,opt,name=reason,proto3,enum=jsr.v1.ReportReason" json:"reason,omitempty"`
 	Notes         string                 `protobuf:"bytes,5,opt,name=notes,proto3" json:"notes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -678,11 +785,11 @@ func (x *CreateReportRequest) GetMessageId() int64 {
 	return 0
 }
 
-func (x *CreateReportRequest) GetReason() uint32 {
+func (x *CreateReportRequest) GetReason() ReportReason {
 	if x != nil {
 		return x.Reason
 	}
-	return 0
+	return ReportReason_REPORT_REASON_UNSPECIFIED
 }
 
 func (x *CreateReportRequest) GetNotes() string {
@@ -912,19 +1019,19 @@ const file_jsr_v1_auth_proto_rawDesc = "" +
 	"avatar_key\x18\x03 \x01(\tH\x02R\tavatarKey\x88\x01\x01B\t\n" +
 	"\a_handleB\x0f\n" +
 	"\r_display_nameB\r\n" +
-	"\v_avatar_key\"o\n" +
+	"\v_avatar_key\"\x87\x01\n" +
 	"\x15RegisterDeviceRequest\x12\x1b\n" +
-	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x1a\n" +
-	"\bplatform\x18\x02 \x01(\rR\bplatform\x12\x1d\n" +
+	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x122\n" +
+	"\bplatform\x18\x02 \x01(\x0e2\x16.jsr.v1.DevicePlatformR\bplatform\x12\x1d\n" +
 	"\n" +
-	"push_token\x18\x03 \x01(\tR\tpushToken\"\xa7\x01\n" +
+	"push_token\x18\x03 \x01(\tR\tpushToken\"\xbd\x01\n" +
 	"\x13CreateReportRequest\x12$\n" +
 	"\x0etarget_user_id\x18\x01 \x01(\x03R\ftargetUserId\x12\x1d\n" +
 	"\n" +
 	"channel_id\x18\x02 \x01(\x03R\tchannelId\x12\x1d\n" +
 	"\n" +
-	"message_id\x18\x03 \x01(\x03R\tmessageId\x12\x16\n" +
-	"\x06reason\x18\x04 \x01(\rR\x06reason\x12\x14\n" +
+	"message_id\x18\x03 \x01(\x03R\tmessageId\x12,\n" +
+	"\x06reason\x18\x04 \x01(\x0e2\x14.jsr.v1.ReportReasonR\x06reason\x12\x14\n" +
 	"\x05notes\x18\x05 \x01(\tR\x05notes\"-\n" +
 	"\x0eReportResponse\x12\x1b\n" +
 	"\treport_id\x18\x01 \x01(\x03R\breportId\"y\n" +
@@ -939,7 +1046,18 @@ const file_jsr_v1_auth_proto_rawDesc = "" +
 	"object_key\x18\x02 \x01(\tR\tobjectKey\x12\x1d\n" +
 	"\n" +
 	"public_url\x18\x03 \x01(\tR\tpublicUrl\x12\"\n" +
-	"\rexpires_at_ms\x18\x04 \x01(\x03R\vexpiresAtMsB\x91\x01\n" +
+	"\rexpires_at_ms\x18\x04 \x01(\x03R\vexpiresAtMs*p\n" +
+	"\x0eDevicePlatform\x12\x1f\n" +
+	"\x1bDEVICE_PLATFORM_UNSPECIFIED\x10\x00\x12\x1f\n" +
+	"\x1bDEVICE_PLATFORM_ANDROID_FCM\x10\x01\x12\x1c\n" +
+	"\x18DEVICE_PLATFORM_IOS_APNS\x10\x02*\xb5\x01\n" +
+	"\fReportReason\x12\x1d\n" +
+	"\x19REPORT_REASON_UNSPECIFIED\x10\x00\x12\x16\n" +
+	"\x12REPORT_REASON_SPAM\x10\x01\x12\x1c\n" +
+	"\x18REPORT_REASON_HARASSMENT\x10\x02\x12\x16\n" +
+	"\x12REPORT_REASON_NSFW\x10\x03\x12\x1f\n" +
+	"\x1bREPORT_REASON_IMPERSONATION\x10\x04\x12\x17\n" +
+	"\x13REPORT_REASON_OTHER\x10\x05B\x91\x01\n" +
 	"\n" +
 	"com.jsr.v1B\tAuthProtoP\x01Z?github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1;jsrv1\xa2\x02\x03JXX\xaa\x02\x06Jsr.V1\xca\x02\x06Jsr\\V1\xe2\x02\x12Jsr\\V1\\GPBMetadata\xea\x02\aJsr::V1b\x06proto3"
 
@@ -955,30 +1073,35 @@ func file_jsr_v1_auth_proto_rawDescGZIP() []byte {
 	return file_jsr_v1_auth_proto_rawDescData
 }
 
+var file_jsr_v1_auth_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
 var file_jsr_v1_auth_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
 var file_jsr_v1_auth_proto_goTypes = []any{
-	(*UserProfile)(nil),           // 0: jsr.v1.UserProfile
-	(*GoogleAuthRequest)(nil),     // 1: jsr.v1.GoogleAuthRequest
-	(*OtpRequest)(nil),            // 2: jsr.v1.OtpRequest
-	(*OtpRequestResponse)(nil),    // 3: jsr.v1.OtpRequestResponse
-	(*OtpVerifyRequest)(nil),      // 4: jsr.v1.OtpVerifyRequest
-	(*RefreshTokenRequest)(nil),   // 5: jsr.v1.RefreshTokenRequest
-	(*LogoutRequest)(nil),         // 6: jsr.v1.LogoutRequest
-	(*AuthTokens)(nil),            // 7: jsr.v1.AuthTokens
-	(*UpdateProfileRequest)(nil),  // 8: jsr.v1.UpdateProfileRequest
-	(*RegisterDeviceRequest)(nil), // 9: jsr.v1.RegisterDeviceRequest
-	(*CreateReportRequest)(nil),   // 10: jsr.v1.CreateReportRequest
-	(*ReportResponse)(nil),        // 11: jsr.v1.ReportResponse
-	(*PresignMediaRequest)(nil),   // 12: jsr.v1.PresignMediaRequest
-	(*PresignMediaResponse)(nil),  // 13: jsr.v1.PresignMediaResponse
+	(DevicePlatform)(0),           // 0: jsr.v1.DevicePlatform
+	(ReportReason)(0),             // 1: jsr.v1.ReportReason
+	(*UserProfile)(nil),           // 2: jsr.v1.UserProfile
+	(*GoogleAuthRequest)(nil),     // 3: jsr.v1.GoogleAuthRequest
+	(*OtpRequest)(nil),            // 4: jsr.v1.OtpRequest
+	(*OtpRequestResponse)(nil),    // 5: jsr.v1.OtpRequestResponse
+	(*OtpVerifyRequest)(nil),      // 6: jsr.v1.OtpVerifyRequest
+	(*RefreshTokenRequest)(nil),   // 7: jsr.v1.RefreshTokenRequest
+	(*LogoutRequest)(nil),         // 8: jsr.v1.LogoutRequest
+	(*AuthTokens)(nil),            // 9: jsr.v1.AuthTokens
+	(*UpdateProfileRequest)(nil),  // 10: jsr.v1.UpdateProfileRequest
+	(*RegisterDeviceRequest)(nil), // 11: jsr.v1.RegisterDeviceRequest
+	(*CreateReportRequest)(nil),   // 12: jsr.v1.CreateReportRequest
+	(*ReportResponse)(nil),        // 13: jsr.v1.ReportResponse
+	(*PresignMediaRequest)(nil),   // 14: jsr.v1.PresignMediaRequest
+	(*PresignMediaResponse)(nil),  // 15: jsr.v1.PresignMediaResponse
 }
 var file_jsr_v1_auth_proto_depIdxs = []int32{
-	0, // 0: jsr.v1.AuthTokens.user:type_name -> jsr.v1.UserProfile
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	2, // 0: jsr.v1.AuthTokens.user:type_name -> jsr.v1.UserProfile
+	0, // 1: jsr.v1.RegisterDeviceRequest.platform:type_name -> jsr.v1.DevicePlatform
+	1, // 2: jsr.v1.CreateReportRequest.reason:type_name -> jsr.v1.ReportReason
+	3, // [3:3] is the sub-list for method output_type
+	3, // [3:3] is the sub-list for method input_type
+	3, // [3:3] is the sub-list for extension type_name
+	3, // [3:3] is the sub-list for extension extendee
+	0, // [0:3] is the sub-list for field type_name
 }
 
 func init() { file_jsr_v1_auth_proto_init() }
@@ -993,13 +1116,14 @@ func file_jsr_v1_auth_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_jsr_v1_auth_proto_rawDesc), len(file_jsr_v1_auth_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      2,
 			NumMessages:   14,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_jsr_v1_auth_proto_goTypes,
 		DependencyIndexes: file_jsr_v1_auth_proto_depIdxs,
+		EnumInfos:         file_jsr_v1_auth_proto_enumTypes,
 		MessageInfos:      file_jsr_v1_auth_proto_msgTypes,
 	}.Build()
 	File_jsr_v1_auth_proto = out.File

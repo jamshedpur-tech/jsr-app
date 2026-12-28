@@ -18,12 +18,19 @@ message Community {
   int64 created_at_ms = 11;
 }
 
+enum ChannelKind {
+  CHANNEL_KIND_UNSPECIFIED = 0;
+  CHANNEL_KIND_TEXT = 1;
+  CHANNEL_KIND_ANNOUNCEMENT = 2;
+  CHANNEL_KIND_VOICE = 3;
+}
+
 message Channel {
   int64 id = 1;
   int64 community_id = 2;
   string name = 3;
   string topic = 4;
-  uint32 kind = 5; // 0 = text, 1 = announcement, 2 = voice.
+  ChannelKind kind = 5;
   uint32 slowmode_sec = 6;
   uint32 position = 7;
   int64 last_message_id = 8;
@@ -212,7 +219,7 @@ message CreateChannelRequest {
   int64 community_id = 1;
   string name = 2;
   string topic = 3;
-  uint32 kind = 4;
+  ChannelKind kind = 4;
   uint32 slowmode_sec = 5;
   uint32 position = 6;
 }

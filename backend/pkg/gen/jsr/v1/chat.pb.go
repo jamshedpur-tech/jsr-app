@@ -21,6 +21,58 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type ChannelKind int32
+
+const (
+	ChannelKind_CHANNEL_KIND_UNSPECIFIED  ChannelKind = 0
+	ChannelKind_CHANNEL_KIND_TEXT         ChannelKind = 1
+	ChannelKind_CHANNEL_KIND_ANNOUNCEMENT ChannelKind = 2
+	ChannelKind_CHANNEL_KIND_VOICE        ChannelKind = 3
+)
+
+// Enum value maps for ChannelKind.
+var (
+	ChannelKind_name = map[int32]string{
+		0: "CHANNEL_KIND_UNSPECIFIED",
+		1: "CHANNEL_KIND_TEXT",
+		2: "CHANNEL_KIND_ANNOUNCEMENT",
+		3: "CHANNEL_KIND_VOICE",
+	}
+	ChannelKind_value = map[string]int32{
+		"CHANNEL_KIND_UNSPECIFIED":  0,
+		"CHANNEL_KIND_TEXT":         1,
+		"CHANNEL_KIND_ANNOUNCEMENT": 2,
+		"CHANNEL_KIND_VOICE":        3,
+	}
+)
+
+func (x ChannelKind) Enum() *ChannelKind {
+	p := new(ChannelKind)
+	*p = x
+	return p
+}
+
+func (x ChannelKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ChannelKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_jsr_v1_chat_proto_enumTypes[0].Descriptor()
+}
+
+func (ChannelKind) Type() protoreflect.EnumType {
+	return &file_jsr_v1_chat_proto_enumTypes[0]
+}
+
+func (x ChannelKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ChannelKind.Descriptor instead.
+func (ChannelKind) EnumDescriptor() ([]byte, []int) {
+	return file_jsr_v1_chat_proto_rawDescGZIP(), []int{0}
+}
+
 type Community struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Id            int64                  `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -151,7 +203,7 @@ type Channel struct {
 	CommunityId   int64                  `protobuf:"varint,2,opt,name=community_id,json=communityId,proto3" json:"community_id,omitempty"`
 	Name          string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	Topic         string                 `protobuf:"bytes,4,opt,name=topic,proto3" json:"topic,omitempty"`
-	Kind          uint32                 `protobuf:"varint,5,opt,name=kind,proto3" json:"kind,omitempty"` // 0 = text, 1 = announcement, 2 = voice.
+	Kind          ChannelKind            `protobuf:"varint,5,opt,name=kind,proto3,enum=jsr.v1.ChannelKind" json:"kind,omitempty"`
 	SlowmodeSec   uint32                 `protobuf:"varint,6,opt,name=slowmode_sec,json=slowmodeSec,proto3" json:"slowmode_sec,omitempty"`
 	Position      uint32                 `protobuf:"varint,7,opt,name=position,proto3" json:"position,omitempty"`
 	LastMessageId int64                  `protobuf:"varint,8,opt,name=last_message_id,json=lastMessageId,proto3" json:"last_message_id,omitempty"`
@@ -220,11 +272,11 @@ func (x *Channel) GetTopic() string {
 	return ""
 }
 
-func (x *Channel) GetKind() uint32 {
+func (x *Channel) GetKind() ChannelKind {
 	if x != nil {
 		return x.Kind
 	}
-	return 0
+	return ChannelKind_CHANNEL_KIND_UNSPECIFIED
 }
 
 func (x *Channel) GetSlowmodeSec() uint32 {
@@ -1994,7 +2046,7 @@ type CreateChannelRequest struct {
 	CommunityId   int64                  `protobuf:"varint,1,opt,name=community_id,json=communityId,proto3" json:"community_id,omitempty"`
 	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	Topic         string                 `protobuf:"bytes,3,opt,name=topic,proto3" json:"topic,omitempty"`
-	Kind          uint32                 `protobuf:"varint,4,opt,name=kind,proto3" json:"kind,omitempty"`
+	Kind          ChannelKind            `protobuf:"varint,4,opt,name=kind,proto3,enum=jsr.v1.ChannelKind" json:"kind,omitempty"`
 	SlowmodeSec   uint32                 `protobuf:"varint,5,opt,name=slowmode_sec,json=slowmodeSec,proto3" json:"slowmode_sec,omitempty"`
 	Position      uint32                 `protobuf:"varint,6,opt,name=position,proto3" json:"position,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -2052,11 +2104,11 @@ func (x *CreateChannelRequest) GetTopic() string {
 	return ""
 }
 
-func (x *CreateChannelRequest) GetKind() uint32 {
+func (x *CreateChannelRequest) GetKind() ChannelKind {
 	if x != nil {
 		return x.Kind
 	}
-	return 0
+	return ChannelKind_CHANNEL_KIND_UNSPECIFIED
 }
 
 func (x *CreateChannelRequest) GetSlowmodeSec() uint32 {
@@ -2179,13 +2231,13 @@ const file_jsr_v1_chat_proto_rawDesc = "" +
 	"\fmember_count\x18\t \x01(\rR\vmemberCount\x12\x1a\n" +
 	"\bcategory\x18\n" +
 	" \x01(\tR\bcategory\x12\"\n" +
-	"\rcreated_at_ms\x18\v \x01(\x03R\vcreatedAtMs\"\xcb\x02\n" +
+	"\rcreated_at_ms\x18\v \x01(\x03R\vcreatedAtMs\"\xe0\x02\n" +
 	"\aChannel\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12!\n" +
 	"\fcommunity_id\x18\x02 \x01(\x03R\vcommunityId\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12\x14\n" +
-	"\x05topic\x18\x04 \x01(\tR\x05topic\x12\x12\n" +
-	"\x04kind\x18\x05 \x01(\rR\x04kind\x12!\n" +
+	"\x05topic\x18\x04 \x01(\tR\x05topic\x12'\n" +
+	"\x04kind\x18\x05 \x01(\x0e2\x13.jsr.v1.ChannelKindR\x04kind\x12!\n" +
 	"\fslowmode_sec\x18\x06 \x01(\rR\vslowmodeSec\x12\x1a\n" +
 	"\bposition\x18\a \x01(\rR\bposition\x12&\n" +
 	"\x0flast_message_id\x18\b \x01(\x03R\rlastMessageId\x12 \n" +
@@ -2344,18 +2396,23 @@ const file_jsr_v1_chat_proto_rawDesc = "" +
 	"\fcommunity_id\x18\x01 \x01(\x03H\x00R\vcommunityId\x12!\n" +
 	"\vinvite_code\x18\x02 \x01(\tH\x00R\n" +
 	"inviteCodeB\b\n" +
-	"\x06target\"\xb6\x01\n" +
+	"\x06target\"\xcb\x01\n" +
 	"\x14CreateChannelRequest\x12!\n" +
 	"\fcommunity_id\x18\x01 \x01(\x03R\vcommunityId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x14\n" +
-	"\x05topic\x18\x03 \x01(\tR\x05topic\x12\x12\n" +
-	"\x04kind\x18\x04 \x01(\rR\x04kind\x12!\n" +
+	"\x05topic\x18\x03 \x01(\tR\x05topic\x12'\n" +
+	"\x04kind\x18\x04 \x01(\x0e2\x13.jsr.v1.ChannelKindR\x04kind\x12!\n" +
 	"\fslowmode_sec\x18\x05 \x01(\rR\vslowmodeSec\x12\x1a\n" +
 	"\bposition\x18\x06 \x01(\rR\bposition\"R\n" +
 	"\x1bDiscoverCommunitiesResponse\x123\n" +
 	"\vcommunities\x18\x01 \x03(\v2\x11.jsr.v1.CommunityR\vcommunities\"D\n" +
 	"\x0fMembersResponse\x121\n" +
-	"\amembers\x18\x01 \x03(\v2\x17.jsr.v1.CommunityMemberR\amembersB\x91\x01\n" +
+	"\amembers\x18\x01 \x03(\v2\x17.jsr.v1.CommunityMemberR\amembers*y\n" +
+	"\vChannelKind\x12\x1c\n" +
+	"\x18CHANNEL_KIND_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11CHANNEL_KIND_TEXT\x10\x01\x12\x1d\n" +
+	"\x19CHANNEL_KIND_ANNOUNCEMENT\x10\x02\x12\x16\n" +
+	"\x12CHANNEL_KIND_VOICE\x10\x03B\x91\x01\n" +
 	"\n" +
 	"com.jsr.v1B\tChatProtoP\x01Z?github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1;jsrv1\xa2\x02\x03JXX\xaa\x02\x06Jsr.V1\xca\x02\x06Jsr\\V1\xe2\x02\x12Jsr\\V1\\GPBMetadata\xea\x02\aJsr::V1b\x06proto3"
 
@@ -2371,61 +2428,65 @@ func file_jsr_v1_chat_proto_rawDescGZIP() []byte {
 	return file_jsr_v1_chat_proto_rawDescData
 }
 
+var file_jsr_v1_chat_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_jsr_v1_chat_proto_msgTypes = make([]protoimpl.MessageInfo, 31)
 var file_jsr_v1_chat_proto_goTypes = []any{
-	(*Community)(nil),                   // 0: jsr.v1.Community
-	(*Channel)(nil),                     // 1: jsr.v1.Channel
-	(*Attachment)(nil),                  // 2: jsr.v1.Attachment
-	(*ReactionCount)(nil),               // 3: jsr.v1.ReactionCount
-	(*Message)(nil),                     // 4: jsr.v1.Message
-	(*CommunityMember)(nil),             // 5: jsr.v1.CommunityMember
-	(*SendMessageRequest)(nil),          // 6: jsr.v1.SendMessageRequest
-	(*EditMessageRequest)(nil),          // 7: jsr.v1.EditMessageRequest
-	(*DeleteMessageRequest)(nil),        // 8: jsr.v1.DeleteMessageRequest
-	(*ToggleReactionRequest)(nil),       // 9: jsr.v1.ToggleReactionRequest
-	(*AckReadRequest)(nil),              // 10: jsr.v1.AckReadRequest
-	(*TypingPulse)(nil),                 // 11: jsr.v1.TypingPulse
-	(*SubscribeChannelsRequest)(nil),    // 12: jsr.v1.SubscribeChannelsRequest
-	(*MessageCreated)(nil),              // 13: jsr.v1.MessageCreated
-	(*MessageAck)(nil),                  // 14: jsr.v1.MessageAck
-	(*MessageUpdated)(nil),              // 15: jsr.v1.MessageUpdated
-	(*MessageDeleted)(nil),              // 16: jsr.v1.MessageDeleted
-	(*ReactionUpdated)(nil),             // 17: jsr.v1.ReactionUpdated
-	(*TypingBroadcast)(nil),             // 18: jsr.v1.TypingBroadcast
-	(*PresenceDelta)(nil),               // 19: jsr.v1.PresenceDelta
-	(*BootstrapResponse)(nil),           // 20: jsr.v1.BootstrapResponse
-	(*SyncChannelCursor)(nil),           // 21: jsr.v1.SyncChannelCursor
-	(*SyncRequest)(nil),                 // 22: jsr.v1.SyncRequest
-	(*SyncChannelMessages)(nil),         // 23: jsr.v1.SyncChannelMessages
-	(*SyncResponse)(nil),                // 24: jsr.v1.SyncResponse
-	(*HistoryResponse)(nil),             // 25: jsr.v1.HistoryResponse
-	(*CreateCommunityRequest)(nil),      // 26: jsr.v1.CreateCommunityRequest
-	(*JoinCommunityRequest)(nil),        // 27: jsr.v1.JoinCommunityRequest
-	(*CreateChannelRequest)(nil),        // 28: jsr.v1.CreateChannelRequest
-	(*DiscoverCommunitiesResponse)(nil), // 29: jsr.v1.DiscoverCommunitiesResponse
-	(*MembersResponse)(nil),             // 30: jsr.v1.MembersResponse
-	(*UserProfile)(nil),                 // 31: jsr.v1.UserProfile
+	(ChannelKind)(0),                    // 0: jsr.v1.ChannelKind
+	(*Community)(nil),                   // 1: jsr.v1.Community
+	(*Channel)(nil),                     // 2: jsr.v1.Channel
+	(*Attachment)(nil),                  // 3: jsr.v1.Attachment
+	(*ReactionCount)(nil),               // 4: jsr.v1.ReactionCount
+	(*Message)(nil),                     // 5: jsr.v1.Message
+	(*CommunityMember)(nil),             // 6: jsr.v1.CommunityMember
+	(*SendMessageRequest)(nil),          // 7: jsr.v1.SendMessageRequest
+	(*EditMessageRequest)(nil),          // 8: jsr.v1.EditMessageRequest
+	(*DeleteMessageRequest)(nil),        // 9: jsr.v1.DeleteMessageRequest
+	(*ToggleReactionRequest)(nil),       // 10: jsr.v1.ToggleReactionRequest
+	(*AckReadRequest)(nil),              // 11: jsr.v1.AckReadRequest
+	(*TypingPulse)(nil),                 // 12: jsr.v1.TypingPulse
+	(*SubscribeChannelsRequest)(nil),    // 13: jsr.v1.SubscribeChannelsRequest
+	(*MessageCreated)(nil),              // 14: jsr.v1.MessageCreated
+	(*MessageAck)(nil),                  // 15: jsr.v1.MessageAck
+	(*MessageUpdated)(nil),              // 16: jsr.v1.MessageUpdated
+	(*MessageDeleted)(nil),              // 17: jsr.v1.MessageDeleted
+	(*ReactionUpdated)(nil),             // 18: jsr.v1.ReactionUpdated
+	(*TypingBroadcast)(nil),             // 19: jsr.v1.TypingBroadcast
+	(*PresenceDelta)(nil),               // 20: jsr.v1.PresenceDelta
+	(*BootstrapResponse)(nil),           // 21: jsr.v1.BootstrapResponse
+	(*SyncChannelCursor)(nil),           // 22: jsr.v1.SyncChannelCursor
+	(*SyncRequest)(nil),                 // 23: jsr.v1.SyncRequest
+	(*SyncChannelMessages)(nil),         // 24: jsr.v1.SyncChannelMessages
+	(*SyncResponse)(nil),                // 25: jsr.v1.SyncResponse
+	(*HistoryResponse)(nil),             // 26: jsr.v1.HistoryResponse
+	(*CreateCommunityRequest)(nil),      // 27: jsr.v1.CreateCommunityRequest
+	(*JoinCommunityRequest)(nil),        // 28: jsr.v1.JoinCommunityRequest
+	(*CreateChannelRequest)(nil),        // 29: jsr.v1.CreateChannelRequest
+	(*DiscoverCommunitiesResponse)(nil), // 30: jsr.v1.DiscoverCommunitiesResponse
+	(*MembersResponse)(nil),             // 31: jsr.v1.MembersResponse
+	(*UserProfile)(nil),                 // 32: jsr.v1.UserProfile
 }
 var file_jsr_v1_chat_proto_depIdxs = []int32{
-	2,  // 0: jsr.v1.Message.attachments:type_name -> jsr.v1.Attachment
-	3,  // 1: jsr.v1.Message.reactions:type_name -> jsr.v1.ReactionCount
-	2,  // 2: jsr.v1.SendMessageRequest.attachments:type_name -> jsr.v1.Attachment
-	4,  // 3: jsr.v1.MessageCreated.message:type_name -> jsr.v1.Message
-	4,  // 4: jsr.v1.MessageUpdated.message:type_name -> jsr.v1.Message
-	31, // 5: jsr.v1.BootstrapResponse.user:type_name -> jsr.v1.UserProfile
-	0,  // 6: jsr.v1.BootstrapResponse.communities:type_name -> jsr.v1.Community
-	1,  // 7: jsr.v1.BootstrapResponse.channels:type_name -> jsr.v1.Channel
-	21, // 8: jsr.v1.SyncRequest.cursors:type_name -> jsr.v1.SyncChannelCursor
-	4,  // 9: jsr.v1.SyncChannelMessages.messages:type_name -> jsr.v1.Message
-	23, // 10: jsr.v1.SyncResponse.channels:type_name -> jsr.v1.SyncChannelMessages
-	4,  // 11: jsr.v1.HistoryResponse.messages:type_name -> jsr.v1.Message
-	0,  // 12: jsr.v1.DiscoverCommunitiesResponse.communities:type_name -> jsr.v1.Community
-	5,  // 13: jsr.v1.MembersResponse.members:type_name -> jsr.v1.CommunityMember
-	14, // [14:14] is the sub-list for method output_type
-	14, // [14:14] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	0,  // 0: jsr.v1.Channel.kind:type_name -> jsr.v1.ChannelKind
+	3,  // 1: jsr.v1.Message.attachments:type_name -> jsr.v1.Attachment
+	4,  // 2: jsr.v1.Message.reactions:type_name -> jsr.v1.ReactionCount
+	3,  // 3: jsr.v1.SendMessageRequest.attachments:type_name -> jsr.v1.Attachment
+	5,  // 4: jsr.v1.MessageCreated.message:type_name -> jsr.v1.Message
+	5,  // 5: jsr.v1.MessageUpdated.message:type_name -> jsr.v1.Message
+	32, // 6: jsr.v1.BootstrapResponse.user:type_name -> jsr.v1.UserProfile
+	1,  // 7: jsr.v1.BootstrapResponse.communities:type_name -> jsr.v1.Community
+	2,  // 8: jsr.v1.BootstrapResponse.channels:type_name -> jsr.v1.Channel
+	22, // 9: jsr.v1.SyncRequest.cursors:type_name -> jsr.v1.SyncChannelCursor
+	5,  // 10: jsr.v1.SyncChannelMessages.messages:type_name -> jsr.v1.Message
+	24, // 11: jsr.v1.SyncResponse.channels:type_name -> jsr.v1.SyncChannelMessages
+	5,  // 12: jsr.v1.HistoryResponse.messages:type_name -> jsr.v1.Message
+	0,  // 13: jsr.v1.CreateChannelRequest.kind:type_name -> jsr.v1.ChannelKind
+	1,  // 14: jsr.v1.DiscoverCommunitiesResponse.communities:type_name -> jsr.v1.Community
+	6,  // 15: jsr.v1.MembersResponse.members:type_name -> jsr.v1.CommunityMember
+	16, // [16:16] is the sub-list for method output_type
+	16, // [16:16] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_jsr_v1_chat_proto_init() }
@@ -2443,13 +2504,14 @@ func file_jsr_v1_chat_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_jsr_v1_chat_proto_rawDesc), len(file_jsr_v1_chat_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   31,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_jsr_v1_chat_proto_goTypes,
 		DependencyIndexes: file_jsr_v1_chat_proto_depIdxs,
+		EnumInfos:         file_jsr_v1_chat_proto_enumTypes,
 		MessageInfos:      file_jsr_v1_chat_proto_msgTypes,
 	}.Build()
 	File_jsr_v1_chat_proto = out.File

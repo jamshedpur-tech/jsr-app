@@ -21,6 +21,70 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type ErrorCode int32
+
+const (
+	ErrorCode_ERROR_CODE_UNSPECIFIED      ErrorCode = 0
+	ErrorCode_ERROR_CODE_UNAUTHENTICATED  ErrorCode = 1
+	ErrorCode_ERROR_CODE_FORBIDDEN        ErrorCode = 2
+	ErrorCode_ERROR_CODE_NOT_FOUND        ErrorCode = 3
+	ErrorCode_ERROR_CODE_RATE_LIMITED     ErrorCode = 4
+	ErrorCode_ERROR_CODE_INVALID_ARGUMENT ErrorCode = 5
+	ErrorCode_ERROR_CODE_SLOW_CONSUMER    ErrorCode = 6
+	ErrorCode_ERROR_CODE_INTERNAL         ErrorCode = 7
+)
+
+// Enum value maps for ErrorCode.
+var (
+	ErrorCode_name = map[int32]string{
+		0: "ERROR_CODE_UNSPECIFIED",
+		1: "ERROR_CODE_UNAUTHENTICATED",
+		2: "ERROR_CODE_FORBIDDEN",
+		3: "ERROR_CODE_NOT_FOUND",
+		4: "ERROR_CODE_RATE_LIMITED",
+		5: "ERROR_CODE_INVALID_ARGUMENT",
+		6: "ERROR_CODE_SLOW_CONSUMER",
+		7: "ERROR_CODE_INTERNAL",
+	}
+	ErrorCode_value = map[string]int32{
+		"ERROR_CODE_UNSPECIFIED":      0,
+		"ERROR_CODE_UNAUTHENTICATED":  1,
+		"ERROR_CODE_FORBIDDEN":        2,
+		"ERROR_CODE_NOT_FOUND":        3,
+		"ERROR_CODE_RATE_LIMITED":     4,
+		"ERROR_CODE_INVALID_ARGUMENT": 5,
+		"ERROR_CODE_SLOW_CONSUMER":    6,
+		"ERROR_CODE_INTERNAL":         7,
+	}
+)
+
+func (x ErrorCode) Enum() *ErrorCode {
+	p := new(ErrorCode)
+	*p = x
+	return p
+}
+
+func (x ErrorCode) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (ErrorCode) Descriptor() protoreflect.EnumDescriptor {
+	return file_jsr_v1_envelope_proto_enumTypes[0].Descriptor()
+}
+
+func (ErrorCode) Type() protoreflect.EnumType {
+	return &file_jsr_v1_envelope_proto_enumTypes[0]
+}
+
+func (x ErrorCode) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use ErrorCode.Descriptor instead.
+func (ErrorCode) EnumDescriptor() ([]byte, []int) {
+	return file_jsr_v1_envelope_proto_rawDescGZIP(), []int{0}
+}
+
 type AuthRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AccessToken   string                 `protobuf:"bytes,1,opt,name=access_token,json=accessToken,proto3" json:"access_token,omitempty"`
@@ -283,7 +347,7 @@ func (x *PongFrame) GetServerTimeMs() int64 {
 
 type ErrorFrame struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Code          uint32                 `protobuf:"varint,1,opt,name=code,proto3" json:"code,omitempty"`
+	Code          ErrorCode              `protobuf:"varint,1,opt,name=code,proto3,enum=jsr.v1.ErrorCode" json:"code,omitempty"`
 	Message       string                 `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
 	RefSeq        uint32                 `protobuf:"varint,3,opt,name=ref_seq,json=refSeq,proto3" json:"ref_seq,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -320,11 +384,11 @@ func (*ErrorFrame) Descriptor() ([]byte, []int) {
 	return file_jsr_v1_envelope_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *ErrorFrame) GetCode() uint32 {
+func (x *ErrorFrame) GetCode() ErrorCode {
 	if x != nil {
 		return x.Code
 	}
-	return 0
+	return ErrorCode_ERROR_CODE_UNSPECIFIED
 }
 
 func (x *ErrorFrame) GetMessage() string {
@@ -741,10 +805,10 @@ const file_jsr_v1_envelope_proto_rawDesc = "" +
 	"\x0eclient_time_ms\x18\x01 \x01(\x03R\fclientTimeMs\"W\n" +
 	"\tPongFrame\x12$\n" +
 	"\x0eclient_time_ms\x18\x01 \x01(\x03R\fclientTimeMs\x12$\n" +
-	"\x0eserver_time_ms\x18\x02 \x01(\x03R\fserverTimeMs\"S\n" +
+	"\x0eserver_time_ms\x18\x02 \x01(\x03R\fserverTimeMs\"f\n" +
 	"\n" +
-	"ErrorFrame\x12\x12\n" +
-	"\x04code\x18\x01 \x01(\rR\x04code\x12\x18\n" +
+	"ErrorFrame\x12%\n" +
+	"\x04code\x18\x01 \x01(\x0e2\x11.jsr.v1.ErrorCodeR\x04code\x12\x18\n" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12\x17\n" +
 	"\aref_seq\x18\x03 \x01(\rR\x06refSeq\"\xe5\x02\n" +
 	"\vClientFrame\x12\x10\n" +
@@ -770,7 +834,16 @@ const file_jsr_v1_envelope_proto_rawDesc = "" +
 	"\x05error\x18\n" +
 	" \x01(\v2\x12.jsr.v1.ErrorFrameH\x00R\x05error\x12D\n" +
 	"\x10reaction_updated\x18\v \x01(\v2\x17.jsr.v1.ReactionUpdatedH\x00R\x0freactionUpdatedB\t\n" +
-	"\apayloadB\x95\x01\n" +
+	"\apayload*\xf0\x01\n" +
+	"\tErrorCode\x12\x1a\n" +
+	"\x16ERROR_CODE_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aERROR_CODE_UNAUTHENTICATED\x10\x01\x12\x18\n" +
+	"\x14ERROR_CODE_FORBIDDEN\x10\x02\x12\x18\n" +
+	"\x14ERROR_CODE_NOT_FOUND\x10\x03\x12\x1b\n" +
+	"\x17ERROR_CODE_RATE_LIMITED\x10\x04\x12\x1f\n" +
+	"\x1bERROR_CODE_INVALID_ARGUMENT\x10\x05\x12\x1c\n" +
+	"\x18ERROR_CODE_SLOW_CONSUMER\x10\x06\x12\x17\n" +
+	"\x13ERROR_CODE_INTERNAL\x10\aB\x95\x01\n" +
 	"\n" +
 	"com.jsr.v1B\rEnvelopeProtoP\x01Z?github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1;jsrv1\xa2\x02\x03JXX\xaa\x02\x06Jsr.V1\xca\x02\x06Jsr\\V1\xe2\x02\x12Jsr\\V1\\GPBMetadata\xea\x02\aJsr::V1b\x06proto3"
 
@@ -786,51 +859,54 @@ func file_jsr_v1_envelope_proto_rawDescGZIP() []byte {
 	return file_jsr_v1_envelope_proto_rawDescData
 }
 
+var file_jsr_v1_envelope_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_jsr_v1_envelope_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
 var file_jsr_v1_envelope_proto_goTypes = []any{
-	(*AuthRequest)(nil),              // 0: jsr.v1.AuthRequest
-	(*AuthOk)(nil),                   // 1: jsr.v1.AuthOk
-	(*ForceResync)(nil),              // 2: jsr.v1.ForceResync
-	(*PingFrame)(nil),                // 3: jsr.v1.PingFrame
-	(*PongFrame)(nil),                // 4: jsr.v1.PongFrame
-	(*ErrorFrame)(nil),               // 5: jsr.v1.ErrorFrame
-	(*ClientFrame)(nil),              // 6: jsr.v1.ClientFrame
-	(*ServerFrame)(nil),              // 7: jsr.v1.ServerFrame
-	(*SendMessageRequest)(nil),       // 8: jsr.v1.SendMessageRequest
-	(*AckReadRequest)(nil),           // 9: jsr.v1.AckReadRequest
-	(*TypingPulse)(nil),              // 10: jsr.v1.TypingPulse
-	(*SubscribeChannelsRequest)(nil), // 11: jsr.v1.SubscribeChannelsRequest
-	(*MessageCreated)(nil),           // 12: jsr.v1.MessageCreated
-	(*MessageAck)(nil),               // 13: jsr.v1.MessageAck
-	(*MessageUpdated)(nil),           // 14: jsr.v1.MessageUpdated
-	(*MessageDeleted)(nil),           // 15: jsr.v1.MessageDeleted
-	(*TypingBroadcast)(nil),          // 16: jsr.v1.TypingBroadcast
-	(*PresenceDelta)(nil),            // 17: jsr.v1.PresenceDelta
-	(*ReactionUpdated)(nil),          // 18: jsr.v1.ReactionUpdated
+	(ErrorCode)(0),                   // 0: jsr.v1.ErrorCode
+	(*AuthRequest)(nil),              // 1: jsr.v1.AuthRequest
+	(*AuthOk)(nil),                   // 2: jsr.v1.AuthOk
+	(*ForceResync)(nil),              // 3: jsr.v1.ForceResync
+	(*PingFrame)(nil),                // 4: jsr.v1.PingFrame
+	(*PongFrame)(nil),                // 5: jsr.v1.PongFrame
+	(*ErrorFrame)(nil),               // 6: jsr.v1.ErrorFrame
+	(*ClientFrame)(nil),              // 7: jsr.v1.ClientFrame
+	(*ServerFrame)(nil),              // 8: jsr.v1.ServerFrame
+	(*SendMessageRequest)(nil),       // 9: jsr.v1.SendMessageRequest
+	(*AckReadRequest)(nil),           // 10: jsr.v1.AckReadRequest
+	(*TypingPulse)(nil),              // 11: jsr.v1.TypingPulse
+	(*SubscribeChannelsRequest)(nil), // 12: jsr.v1.SubscribeChannelsRequest
+	(*MessageCreated)(nil),           // 13: jsr.v1.MessageCreated
+	(*MessageAck)(nil),               // 14: jsr.v1.MessageAck
+	(*MessageUpdated)(nil),           // 15: jsr.v1.MessageUpdated
+	(*MessageDeleted)(nil),           // 16: jsr.v1.MessageDeleted
+	(*TypingBroadcast)(nil),          // 17: jsr.v1.TypingBroadcast
+	(*PresenceDelta)(nil),            // 18: jsr.v1.PresenceDelta
+	(*ReactionUpdated)(nil),          // 19: jsr.v1.ReactionUpdated
 }
 var file_jsr_v1_envelope_proto_depIdxs = []int32{
-	0,  // 0: jsr.v1.ClientFrame.auth:type_name -> jsr.v1.AuthRequest
-	8,  // 1: jsr.v1.ClientFrame.send_message:type_name -> jsr.v1.SendMessageRequest
-	9,  // 2: jsr.v1.ClientFrame.ack_read:type_name -> jsr.v1.AckReadRequest
-	10, // 3: jsr.v1.ClientFrame.typing:type_name -> jsr.v1.TypingPulse
-	3,  // 4: jsr.v1.ClientFrame.ping:type_name -> jsr.v1.PingFrame
-	11, // 5: jsr.v1.ClientFrame.subscribe:type_name -> jsr.v1.SubscribeChannelsRequest
-	1,  // 6: jsr.v1.ServerFrame.auth_ok:type_name -> jsr.v1.AuthOk
-	12, // 7: jsr.v1.ServerFrame.message_created:type_name -> jsr.v1.MessageCreated
-	13, // 8: jsr.v1.ServerFrame.message_ack:type_name -> jsr.v1.MessageAck
-	14, // 9: jsr.v1.ServerFrame.message_updated:type_name -> jsr.v1.MessageUpdated
-	15, // 10: jsr.v1.ServerFrame.message_deleted:type_name -> jsr.v1.MessageDeleted
-	16, // 11: jsr.v1.ServerFrame.typing:type_name -> jsr.v1.TypingBroadcast
-	17, // 12: jsr.v1.ServerFrame.presence:type_name -> jsr.v1.PresenceDelta
-	2,  // 13: jsr.v1.ServerFrame.force_resync:type_name -> jsr.v1.ForceResync
-	4,  // 14: jsr.v1.ServerFrame.pong:type_name -> jsr.v1.PongFrame
-	5,  // 15: jsr.v1.ServerFrame.error:type_name -> jsr.v1.ErrorFrame
-	18, // 16: jsr.v1.ServerFrame.reaction_updated:type_name -> jsr.v1.ReactionUpdated
-	17, // [17:17] is the sub-list for method output_type
-	17, // [17:17] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	0,  // 0: jsr.v1.ErrorFrame.code:type_name -> jsr.v1.ErrorCode
+	1,  // 1: jsr.v1.ClientFrame.auth:type_name -> jsr.v1.AuthRequest
+	9,  // 2: jsr.v1.ClientFrame.send_message:type_name -> jsr.v1.SendMessageRequest
+	10, // 3: jsr.v1.ClientFrame.ack_read:type_name -> jsr.v1.AckReadRequest
+	11, // 4: jsr.v1.ClientFrame.typing:type_name -> jsr.v1.TypingPulse
+	4,  // 5: jsr.v1.ClientFrame.ping:type_name -> jsr.v1.PingFrame
+	12, // 6: jsr.v1.ClientFrame.subscribe:type_name -> jsr.v1.SubscribeChannelsRequest
+	2,  // 7: jsr.v1.ServerFrame.auth_ok:type_name -> jsr.v1.AuthOk
+	13, // 8: jsr.v1.ServerFrame.message_created:type_name -> jsr.v1.MessageCreated
+	14, // 9: jsr.v1.ServerFrame.message_ack:type_name -> jsr.v1.MessageAck
+	15, // 10: jsr.v1.ServerFrame.message_updated:type_name -> jsr.v1.MessageUpdated
+	16, // 11: jsr.v1.ServerFrame.message_deleted:type_name -> jsr.v1.MessageDeleted
+	17, // 12: jsr.v1.ServerFrame.typing:type_name -> jsr.v1.TypingBroadcast
+	18, // 13: jsr.v1.ServerFrame.presence:type_name -> jsr.v1.PresenceDelta
+	3,  // 14: jsr.v1.ServerFrame.force_resync:type_name -> jsr.v1.ForceResync
+	5,  // 15: jsr.v1.ServerFrame.pong:type_name -> jsr.v1.PongFrame
+	6,  // 16: jsr.v1.ServerFrame.error:type_name -> jsr.v1.ErrorFrame
+	19, // 17: jsr.v1.ServerFrame.reaction_updated:type_name -> jsr.v1.ReactionUpdated
+	18, // [18:18] is the sub-list for method output_type
+	18, // [18:18] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_jsr_v1_envelope_proto_init() }
@@ -865,13 +941,14 @@ func file_jsr_v1_envelope_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_jsr_v1_envelope_proto_rawDesc), len(file_jsr_v1_envelope_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
 		GoTypes:           file_jsr_v1_envelope_proto_goTypes,
 		DependencyIndexes: file_jsr_v1_envelope_proto_depIdxs,
+		EnumInfos:         file_jsr_v1_envelope_proto_enumTypes,
 		MessageInfos:      file_jsr_v1_envelope_proto_msgTypes,
 	}.Build()
 	File_jsr_v1_envelope_proto = out.File
