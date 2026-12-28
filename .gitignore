@@ -1,0 +1,49 @@
+# Secrets & local environment (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.age
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+GoogleService-Info.plist
+firebase-adminsdk*.json
+local.properties
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+
+# Logs & temporary files
+*.log
+tmp/
+.tmp/
+
+# Go build & coverage artifacts
+backend/bin/
+*.out
+coverage.html
+coverage.txt
+
+# Gradle / Kotlin / Android build artifacts
+mobile/.gradle/
+mobile/**/build/
+mobile/.kotlin/
+mobile/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.hprof
+
+# Docker / Infra local volumes
+infra/data/
+infra/backups/
