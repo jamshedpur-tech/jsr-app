@@ -1,0 +1,27 @@
+{
+	servers {
+		protocols h1 h2 h3
+	}
+}
+
+(security) {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+}
+
+api.jamshedpur.tech {
+	import security
+	reverse_proxy /v1/media/* media-worker:8082
+	reverse_proxy core-api:8080
+}
+
+ws.jamshedpur.tech {
+	import security
+	# Caddy handles the WebSocket upgrade and bidirectional stream.
+	reverse_proxy gateway-ws:8081
+}

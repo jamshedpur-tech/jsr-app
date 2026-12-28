@@ -1,0 +1,86 @@
+name: jsr-dev
+
+x-dev: &dev
+  APP_ENV: dev
+  DATABASE_URL: postgres://jsr:localdev@postgres:5432/jsr?sslmode=disable
+  # Ed25519 public key for a 32-byte zero seed. Never use outside local tests.
+  PASETO_PUBLIC_KEY: "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29"
+
+services:
+  caddy:
+    profiles: [disabled]
+    ports: !reset []
+
+  postgres:
+    ports: ["127.0.0.1:5432:5432"]
+    environment:
+      POSTGRES_PASSWORD: localdev
+  nats:
+    ports: ["127.0.0.1:4222:4222"]
+  valkey:
+    ports: ["127.0.0.1:6379:6379"]
+
+  core-api:
+    ports: ["127.0.0.1:8080:8080"]
+    environment:
+      <<: *dev
+      PASETO_PRIVATE_KEY: "00000000000000000000000000000000000000000000000000000000000000003b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29"
+      RESEND_API_KEY: ""
+      GOOGLE_CLIENT_ID: ""
+      OTP_FROM: ""
+      OTP_SINK: log
+      DEBUG_QUICK_LOGIN: "true"
+  gateway-ws:
+    ports: ["127.0.0.1:8081:8081"]
+    environment: *dev
+  media-worker:
+    ports: ["127.0.0.1:8082:8082"]
+    depends_on:
+      minio-init: {condition: service_completed_successfully}
+    environment:
+      <<: *dev
+      R2_ENDPOINT: http://minio:9000
+      R2_PUBLIC_ENDPOINT: ${MINIO_PUBLIC_ENDPOINT:-http://127.0.0.1:9000}
+      R2_FORCE_PATH_STYLE: "true"
+      R2_ACCESS_KEY_ID: localdev
+      R2_SECRET_ACCESS_KEY: localdev
+  notify-worker:
+    environment:
+      <<: *dev
+      FCM_PROJECT_ID: ""
+      FCM_CREDENTIALS_JSON: ""
+
+  minio:
+    image: minio/minio:jsr-dev
+    build: ./minio
+    pull_policy: build
+    command: ["server", "/data", "--console-address", ":9001"]
+    networks: [jsr_internal]
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: [minio_data:/data]
+    environment:
+      MINIO_ROOT_USER: localdev
+      MINIO_ROOT_PASSWORD: localdev
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  minio-init:
+    image: minio/minio:jsr-dev
+    pull_policy: never
+    networks: [jsr_internal]
+    depends_on:
+      minio: {condition: service_healthy}
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc alias set dev http://minio:9000 localdev localdev
+        mc mb --ignore-existing dev/jsr-media dev/jsr-backups
+
+# Docker needs a non-internal bridge for loopback publishing in dev.
+networks:
+  jsr_internal:
+    internal: false
+volumes:
+  minio_data:

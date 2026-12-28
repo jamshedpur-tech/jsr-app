@@ -1,0 +1,137 @@
+name: jsr
+
+x-service: &service
+  restart: unless-stopped
+  networks: [jsr_internal]
+
+x-probe: &probe
+  interval: 10s
+  timeout: 3s
+  retries: 5
+  start_period: 15s
+
+x-app: &app
+  <<: *service
+  depends_on:
+    postgres: {condition: service_healthy}
+    nats: {condition: service_healthy}
+    valkey: {condition: service_healthy}
+  # Static Go images must support this subcommand without a shell.
+  healthcheck:
+    <<: *probe
+    test: ["CMD", "/app", "healthcheck"]
+
+x-env: &env
+  APP_ENV: production
+  DATABASE_URL: postgres://jsr:${POSTGRES_PASSWORD:-}@postgres:5432/jsr?sslmode=disable
+  NATS_URL: nats://nats:4222
+  VALKEY_ADDR: valkey:6379
+  PASETO_PUBLIC_KEY: ${PASETO_PUBLIC_KEY:-}
+
+services:
+  postgres:
+    <<: *service
+    image: postgres:18-alpine
+    mem_limit: 512m
+    shm_size: 128m
+    environment:
+      POSTGRES_USER: jsr
+      POSTGRES_DB: jsr
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    command: ["postgres", "-c", "config_file=/etc/postgres.conf"]
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./postgres.conf:/etc/postgres.conf:ro,Z
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "jsr", "-d", "jsr"]
+
+  nats:
+    <<: *service
+    image: nats:2-alpine
+    command: ["-js", "-sd", "/data", "-m", "8222"]
+    mem_limit: 192m
+    volumes: [jetstream:/data]
+    healthcheck:
+      <<: *probe
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8222/healthz?js-enabled-only=true"]
+
+  valkey:
+    <<: *service
+    image: valkey/valkey:9-alpine
+    command: ["valkey-server", "--maxmemory", "192mb", "--maxmemory-policy", "allkeys-lru", "--save", ""]
+    mem_limit: 256m
+    healthcheck:
+      <<: *probe
+      test: ["CMD-SHELL", "valkey-cli ping | grep -qx PONG"]
+
+  caddy:
+    <<: *service
+    networks: [jsr_internal, edge]
+    image: caddy:2-alpine
+    mem_limit: 128m
+    ulimits: {nofile: 1048576}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      - certificates:/data
+      - caddy_config:/config
+
+  core-api:
+    <<: *app
+    image: ${IMAGE_PREFIX:-ghcr.io/jamshedpur-tech/jsr-app}/core-api:${IMAGE_TAG:-latest}
+    networks: [jsr_internal, outbound]
+    mem_limit: 256m
+    environment:
+      <<: *env
+      PORT: "8080"
+      PASETO_PRIVATE_KEY: ${PASETO_PRIVATE_KEY:-}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      OTP_FROM: ${OTP_FROM:-}
+
+  gateway-ws:
+    <<: *app
+    image: ${IMAGE_PREFIX:-ghcr.io/jamshedpur-tech/jsr-app}/gateway-ws:${IMAGE_TAG:-latest}
+    mem_limit: 384m
+    ulimits: {nofile: 1048576}
+    environment:
+      <<: *env
+      PORT: "8081"
+
+  media-worker:
+    <<: *app
+    image: ${IMAGE_PREFIX:-ghcr.io/jamshedpur-tech/jsr-app}/media-worker:${IMAGE_TAG:-latest}
+    networks: [jsr_internal, outbound]
+    mem_limit: 128m
+    environment:
+      <<: *env
+      PORT: "8082"
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_BUCKET: jsr-media
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+
+  notify-worker:
+    <<: *app
+    image: ${IMAGE_PREFIX:-ghcr.io/jamshedpur-tech/jsr-app}/notify-worker:${IMAGE_TAG:-latest}
+    networks: [jsr_internal, outbound]
+    mem_limit: 128m
+    environment:
+      <<: *env
+      FCM_PROJECT_ID: ${FCM_PROJECT_ID:-}
+      FCM_CREDENTIALS_JSON: ${FCM_CREDENTIALS_JSON:-}
+
+networks:
+  jsr_internal:
+    driver: bridge
+    internal: true
+  # ACME and external provider access. No host bindings on outbound.
+  edge: {driver: bridge}
+  outbound: {driver: bridge}
+
+volumes:
+  pgdata:
+  jetstream:
+  certificates:
+  caddy_config:
