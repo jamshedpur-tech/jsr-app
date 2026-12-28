@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package jsr.v1;
+
+import "jsr/v1/chat.proto";
+
+message AuthRequest {
+  string access_token = 1;
+  string device_id = 2;
+}
+
+message AuthOk {
+  int64 user_id = 1;
+  int64 server_time_ms = 2;
+  uint32 heartbeat_interval_ms = 3;
+}
+
+message ForceResync {
+  string reason = 1;
+  uint32 retry_after_ms = 2;
+}
+
+message PingFrame {
+  int64 client_time_ms = 1;
+}
+
+message PongFrame {
+  int64 client_time_ms = 1;
+  int64 server_time_ms = 2;
+}
+
+message ErrorFrame {
+  uint32 code = 1;
+  string message = 2;
+  uint32 ref_seq = 3;
+}
+
+message ClientFrame {
+  // Monotonic per connection. Echoed in MessageAck and ErrorFrame.
+  uint32 seq = 1;
+  oneof payload {
+    AuthRequest auth = 2;
+    SendMessageRequest send_message = 3;
+    AckReadRequest ack_read = 4;
+    TypingPulse typing = 5;
+    PingFrame ping = 6;
+    SubscribeChannelsRequest subscribe = 7;
+  }
+}
+
+message ServerFrame {
+  oneof payload {
+    AuthOk auth_ok = 1;
+    MessageCreated message_created = 2;
+    MessageAck message_ack = 3;
+    MessageUpdated message_updated = 4;
+    MessageDeleted message_deleted = 5;
+    TypingBroadcast typing = 6;
+    PresenceDelta presence = 7;
+    ForceResync force_resync = 8;
+    PongFrame pong = 9;
+    ErrorFrame error = 10;
+    ReactionUpdated reaction_updated = 11;
+  }
+}

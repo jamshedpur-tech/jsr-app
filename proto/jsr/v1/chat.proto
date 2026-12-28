@@ -1,0 +1,226 @@
+syntax = "proto3";
+
+package jsr.v1;
+
+import "jsr/v1/auth.proto";
+
+message Community {
+  int64 id = 1;
+  string slug = 2;
+  string name = 3;
+  string description = 4;
+  string icon_key = 5;
+  int64 owner_id = 6;
+  string invite_code = 7;
+  bool is_public = 8;
+  uint32 member_count = 9;
+  string category = 10;
+  int64 created_at_ms = 11;
+}
+
+message Channel {
+  int64 id = 1;
+  int64 community_id = 2;
+  string name = 3;
+  string topic = 4;
+  uint32 kind = 5; // 0 = text, 1 = announcement, 2 = voice.
+  uint32 slowmode_sec = 6;
+  uint32 position = 7;
+  int64 last_message_id = 8;
+  int64 last_read_id = 9;
+  uint32 unread_count = 10;
+  uint32 mention_count = 11;
+}
+
+message Attachment {
+  string object_key = 1;
+  string url = 2;
+  string content_type = 3;
+  uint32 width = 4;
+  uint32 height = 5;
+  int64 size_bytes = 6;
+  string blurhash = 7;
+}
+
+message ReactionCount {
+  string emoji = 1;
+  uint32 count = 2;
+  bool reacted_by_me = 3;
+}
+
+message Message {
+  int64 id = 1;
+  int64 channel_id = 2;
+  int64 author_id = 3;
+  string author_handle = 4;
+  string author_display_name = 5;
+  string author_avatar_key = 6;
+  uint32 author_verified_badge = 7;
+  string client_nonce = 8;
+  string body = 9;
+  int64 reply_to_id = 10;
+  repeated Attachment attachments = 11;
+  repeated int64 mentions = 12;
+  repeated ReactionCount reactions = 13;
+  int64 created_at_ms = 14;
+  int64 edited_at_ms = 15;
+  bool deleted = 16;
+}
+
+message CommunityMember {
+  int64 user_id = 1;
+  string handle = 2;
+  string display_name = 3;
+  string avatar_key = 4;
+  uint32 verified_badge = 5;
+  uint64 role_bits = 6;
+  bool online = 7;
+}
+
+message SendMessageRequest {
+  int64 channel_id = 1;
+  string client_nonce = 2; // UUIDv4 retained across retries of the same send.
+  string body = 3;
+  int64 reply_to_id = 4;
+  repeated Attachment attachments = 5;
+  repeated int64 mentions = 6;
+}
+
+message EditMessageRequest {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+  string body = 3;
+  repeated int64 mentions = 4;
+}
+
+message DeleteMessageRequest {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+}
+
+message ToggleReactionRequest {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+  string emoji = 3;
+}
+
+message AckReadRequest {
+  int64 channel_id = 1;
+  int64 last_read_id = 2;
+}
+
+message TypingPulse {
+  int64 channel_id = 1;
+}
+
+message SubscribeChannelsRequest {
+  repeated int64 channel_ids = 1;
+}
+
+message MessageCreated {
+  Message message = 1;
+}
+
+message MessageAck {
+  uint32 ref_seq = 1;
+  string client_nonce = 2;
+  int64 channel_id = 3;
+  int64 message_id = 4;
+  int64 created_at_ms = 5;
+}
+
+message MessageUpdated {
+  Message message = 1;
+}
+
+message MessageDeleted {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+}
+
+// Shared channel event. Only the actor updates their own reacted_by_me flag.
+message ReactionUpdated {
+  int64 channel_id = 1;
+  int64 message_id = 2;
+  string emoji = 3;
+  uint32 count = 4;
+  int64 user_id = 5;
+  bool added = 6;
+}
+
+message TypingBroadcast {
+  int64 channel_id = 1;
+  int64 user_id = 2;
+  string display_name = 3;
+}
+
+message PresenceDelta {
+  int64 user_id = 1;
+  bool online = 2;
+}
+
+message BootstrapResponse {
+  UserProfile user = 1;
+  repeated Community communities = 2;
+  repeated Channel channels = 3;
+  int64 server_time_ms = 4;
+}
+
+message SyncChannelCursor {
+  int64 channel_id = 1;
+  int64 last_seen_id = 2; // Exclusive lower bound.
+}
+
+message SyncRequest {
+  repeated SyncChannelCursor cursors = 1;
+}
+
+message SyncChannelMessages {
+  int64 channel_id = 1;
+  // Up to 100 messages in ascending ID order. Resume after the final ID.
+  repeated Message messages = 2;
+  bool has_more = 3;
+}
+
+message SyncResponse {
+  repeated SyncChannelMessages channels = 1;
+  int64 server_time_ms = 2;
+}
+
+message HistoryResponse {
+  repeated Message messages = 1;
+  bool has_more = 2;
+}
+
+message CreateCommunityRequest {
+  string slug = 1;
+  string name = 2;
+  string description = 3;
+  string icon_key = 4;
+  bool is_public = 5;
+  string category = 6;
+}
+
+message JoinCommunityRequest {
+  oneof target {
+    int64 community_id = 1;
+    string invite_code = 2;
+  }
+}
+
+message CreateChannelRequest {
+  int64 community_id = 1;
+  string name = 2;
+  string topic = 3;
+  uint32 kind = 4;
+  uint32 slowmode_sec = 5;
+  uint32 position = 6;
+}
+
+message DiscoverCommunitiesResponse {
+  repeated Community communities = 1;
+}
+
+message MembersResponse {
+  repeated CommunityMember members = 1;
+}
