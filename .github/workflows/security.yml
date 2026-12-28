@@ -1,0 +1,76 @@
+name: security
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  secret-scan:
+    name: tracked-file secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Reject tracked secret files
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Files that must never be tracked (mirrors .gitignore). .env.example is allowed.
+          forbidden='(^|/)(\.env(\.[^/]+)?|[^/]+\.(pem|key|jks|keystore|p12|pfx)|keystore\.properties|google-services\.json|GoogleService-Info\.plist|firebase-adminsdk[^/]*\.json|local\.properties)$'
+          mapfile -t bad < <(git ls-files | grep -E "$forbidden" | grep -Ev '(^|/)\.env\.example$' || true)
+          if (( ${#bad[@]} > 0 )); then
+            for f in "${bad[@]}"; do
+              echo "::error file=$f::Secret-bearing file is tracked in git: $f"
+            done
+            echo "Remove these files from git (git rm --cached) and rotate any exposed credentials."
+            exit 1
+          fi
+          echo "No forbidden files tracked."
+
+      - name: Scan tracked file contents for secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Patterns are written so that this workflow file does not match itself.
+          # Matched values are never printed; only file:line is reported.
+          patterns=(
+            'ibk_[A-Za-z0-9_-]{16,}'
+            'github_pat_[A-Za-z0-9_]{22,}'
+            'gh[pousr]_[A-Za-z0-9]{36}'
+            '-----BEGIN[A-Z ]*PRIVATE KEY'
+            'AKIA[0-9A-Z]{16}'
+            '"type": *"service_account"'
+          )
+          found=0
+          for re in "${patterns[@]}"; do
+            rc=0
+            hits="$(git grep -n -I -E -e "$re" -- . | cut -d: -f1,2)" || rc=$?
+            # git grep: 0 = match, 1 = no match, anything else = error.
+            if (( rc > 1 )); then
+              echo "::error::git grep failed (exit $rc) for pattern $re"
+              exit "$rc"
+            fi
+            if [[ -n "$hits" ]]; then
+              found=1
+              while IFS=: read -r file line; do
+                echo "::error file=$file,line=$line::Possible secret matching pattern: $re"
+              done <<< "$hits"
+            fi
+          done
+          if (( found )); then
+            echo "Secrets detected in tracked files. Remove them, rewrite history if pushed, and rotate the credentials."
+            exit 1
+          fi
+          echo "No secrets detected in tracked files."
