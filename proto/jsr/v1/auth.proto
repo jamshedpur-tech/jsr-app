@@ -1,0 +1,105 @@
+syntax = "proto3";
+
+package jsr.v1;
+
+// Private account data for the authenticated user.
+message UserProfile {
+  int64 id = 1;
+  string handle = 2;
+  string display_name = 3;
+  string avatar_key = 4;
+  string email = 5;
+  uint32 verified_badge = 6; // Bitmask: local 1, college 2, developer 4.
+  int64 created_at_ms = 7;
+}
+
+message GoogleAuthRequest {
+  string id_token = 1;
+  string device_id = 2;
+}
+
+message OtpRequest {
+  string email = 1;
+}
+
+message OtpRequestResponse {
+  uint32 retry_after_sec = 1;
+  // Only the local development OTP sink may populate this field.
+  optional string dev_otp_hint = 2;
+}
+
+message OtpVerifyRequest {
+  string email = 1;
+  string otp = 2;
+  string device_id = 3;
+}
+
+message RefreshTokenRequest {
+  string refresh_token = 1;
+  string device_id = 2;
+}
+
+message LogoutRequest {
+  string refresh_token = 1;
+  string device_id = 2;
+}
+
+message AuthTokens {
+  string access_token = 1;
+  string refresh_token = 2;
+  int64 access_expires_at_ms = 3;
+  UserProfile user = 4;
+}
+
+// Omitted fields stay unchanged. An empty avatar key removes the avatar.
+message UpdateProfileRequest {
+  optional string handle = 1;
+  optional string display_name = 2;
+  optional string avatar_key = 3;
+}
+
+enum DevicePlatform {
+  DEVICE_PLATFORM_UNSPECIFIED = 0;
+  DEVICE_PLATFORM_ANDROID_FCM = 1;
+  DEVICE_PLATFORM_IOS_APNS = 2;
+}
+
+message RegisterDeviceRequest {
+  string device_id = 1;
+  DevicePlatform platform = 2;
+  string push_token = 3;
+}
+
+enum ReportReason {
+  REPORT_REASON_UNSPECIFIED = 0;
+  REPORT_REASON_SPAM = 1;
+  REPORT_REASON_HARASSMENT = 2;
+  REPORT_REASON_NSFW = 3;
+  REPORT_REASON_IMPERSONATION = 4;
+  REPORT_REASON_OTHER = 5;
+}
+
+message CreateReportRequest {
+  int64 target_user_id = 1;
+  int64 channel_id = 2;
+  int64 message_id = 3;
+  ReportReason reason = 4;
+  string notes = 5;
+}
+
+message ReportResponse {
+  int64 report_id = 1;
+}
+
+message PresignMediaRequest {
+  string content_type = 1;
+  int64 content_length = 2;
+  string purpose = 3;
+}
+
+message PresignMediaResponse {
+  string upload_url = 1;
+  string object_key = 2;
+  string public_url = 3;
+  int64 expires_at_ms = 4;
+}
