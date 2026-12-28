@@ -1,0 +1,190 @@
+name: mobile
+
+on:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "proto/**"
+      - ".github/workflows/mobile.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "proto/**"
+      - ".github/workflows/mobile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # arm64-v8a release download budget (AGENTS.md section 3): 10 MB.
+  SIZE_LIMIT_BYTES: "10485760"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: mobile
+
+jobs:
+  mobile:
+    name: KMP tests & release size gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Detect Gradle project and modules
+        id: detect
+        working-directory: .
+        run: |
+          set -euo pipefail
+          has() { [[ -e "$1" ]] && echo true || echo false; }
+          {
+            echo "gradlew=$(has mobile/gradlew)"
+            echo "shared=$(has mobile/shared)"
+            echo "composeApp=$(has mobile/composeApp)"
+            echo "androidApp=$(has mobile/androidApp)"
+          } >> "$GITHUB_OUTPUT"
+          if [[ ! -e mobile/gradlew ]]; then
+            echo "::notice::mobile/gradlew not found; skipping mobile checks until the Gradle project lands."
+          fi
+
+      - name: Setup JDK 21 (Temurin)
+        if: steps.detect.outputs.gradlew == 'true'
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle (cache + wrapper validation)
+        if: steps.detect.outputs.gradlew == 'true'
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Unit tests, SQLDelight migrations, Android compile
+        if: steps.detect.outputs.gradlew == 'true'
+        env:
+          HAS_SHARED: ${{ steps.detect.outputs.shared }}
+          HAS_COMPOSE_APP: ${{ steps.detect.outputs.composeApp }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          tasks=()
+          if [[ "$HAS_SHARED" == "true" ]]; then
+            tasks+=(:shared:jvmTest :shared:verifySqlDelightMigration)
+          else
+            echo "::notice::mobile/shared not found; skipping :shared tasks."
+          fi
+          if [[ "$HAS_COMPOSE_APP" == "true" ]]; then
+            tasks+=(:composeApp:compileDebugKotlinAndroid)
+          else
+            echo "::notice::mobile/composeApp not found; skipping :composeApp tasks."
+          fi
+          if (( ${#tasks[@]} == 0 )); then
+            echo "No modules to verify yet."
+            exit 0
+          fi
+          echo "Running: ./gradlew ${tasks[*]}"
+          ./gradlew --stacktrace "${tasks[@]}"
+
+      - name: Build release APK and AAB
+        if: steps.detect.outputs.gradlew == 'true' && steps.detect.outputs.androidApp == 'true'
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --stacktrace :androidApp:assembleRelease :androidApp:bundleRelease
+
+      - name: Release size gate (< 10 MB)
+        if: steps.detect.outputs.gradlew == 'true' && steps.detect.outputs.androidApp == 'true'
+        run: |
+          set -euo pipefail
+          limit="$SIZE_LIMIT_BYTES"
+          apk_dir=androidApp/build/outputs/apk/release
+          aab_dir=androidApp/build/outputs/bundle/release
+          metadata="$apk_dir/output-metadata.json"
+
+          # Select by AGP output metadata, never by "any *.apk": an x86/x86_64 split
+          # must not stand in for the arm64-v8a download.
+          if [[ ! -f "$metadata" ]]; then
+            echo "::error::mobile/$metadata not found; cannot identify the arm64-v8a or universal release APK."
+            exit 1
+          fi
+          echo "Release APK outputs (from $metadata):"
+          jq -r '.elements[] | "  \(.outputFile)  type=\(.type // "?")  abi=\([.filters[]? | select(.filterType == "ABI") | .value] | join(",") | if . == "" then "none" else . end)"' "$metadata"
+
+          mapfile -t apks < <(jq -r '.elements[]
+            | select(any(.filters[]?; .filterType == "ABI" and .value == "arm64-v8a"))
+            | .outputFile' "$metadata" | sed '/^$/d')
+          kind="arm64-v8a split APK"
+          if (( ${#apks[@]} == 0 )); then
+            # No ABI filter on the output: a universal APK is an upper bound on the arm64 download.
+            mapfile -t apks < <(jq -r '.elements[]
+              | select([.filters[]? | select(.filterType == "ABI")] | length == 0)
+              | .outputFile' "$metadata" | sed '/^$/d')
+            kind="universal release APK"
+          fi
+          if (( ${#apks[@]} == 0 )); then
+            echo "::error::No arm64-v8a or universal release APK in mobile/$metadata (only other ABI splits were built). Enable the arm64-v8a split or a universal APK."
+            exit 1
+          fi
+
+          # Verify each selected APK really carries arm64-v8a code: if it has native
+          # libraries, lib/arm64-v8a/ must be among them.
+          verified=()
+          for name in "${apks[@]}"; do
+            apk="$apk_dir/$name"
+            if [[ ! -f "$apk" ]]; then
+              echo "::error::mobile/$metadata lists $name but mobile/$apk does not exist"
+              exit 1
+            fi
+            abis="$(unzip -Z1 "$apk" | sed -n 's#^lib/\([^/]*\)/.*#\1#p' | sort -u | paste -sd, -)"
+            if [[ -n "$abis" && ",$abis," != *",arm64-v8a,"* ]]; then
+              echo "::error file=mobile/$apk::$kind has native libraries only for [$abis], not arm64-v8a"
+              exit 1
+            fi
+            echo "Selected $kind $apk (native ABIs: ${abis:-none, ABI-independent})"
+            verified+=("$apk")
+          done
+
+          {
+            echo "### Android release size (limit $limit bytes)"
+            echo
+            echo "| artifact | bytes | MiB | gate |"
+            echo "|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          fail=0
+          for apk in "${verified[@]}"; do
+            size="$(stat -c %s "$apk")"
+            mib="$(awk -v s="$size" 'BEGIN { printf "%.3f", s / 1048576 }')"
+            if (( size < limit )); then
+              verdict=PASS
+            else
+              verdict=FAIL
+              fail=1
+              echo "::error file=mobile/$apk::$kind is $size bytes, limit is $limit bytes"
+            fi
+            echo "$kind $apk: $size bytes ($mib MiB) / limit $limit bytes -> $verdict"
+            echo "| \`$(basename "$apk")\` | $size | $mib | $verdict |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          mapfile -t aabs < <( [[ -d "$aab_dir" ]] && find "$aab_dir" -maxdepth 1 -type f -name '*.aab' | sort )
+          if (( ${#aabs[@]} == 0 )); then
+            echo "::error::No release AAB found under mobile/$aab_dir"
+            fail=1
+          fi
+          for aab in "${aabs[@]}"; do
+            size="$(stat -c %s "$aab")"
+            mib="$(awk -v s="$size" 'BEGIN { printf "%.3f", s / 1048576 }')"
+            echo "AAB $aab: $size bytes ($mib MiB) (all ABIs, informational)"
+            echo "| \`$(basename "$aab")\` | $size | $mib | info |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          exit "$fail"

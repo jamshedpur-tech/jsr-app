@@ -1,0 +1,288 @@
+name: backend
+
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - "proto/**"
+      - ".github/workflows/backend.yml"
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "proto/**"
+      - ".github/workflows/backend.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GO_VERSION: "1.27.5"  # 1.27.x line, pinned per docs/toolchain-manifest.md
+  GOVULNCHECK_VERSION: "v1.11.0"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: backend
+
+jobs:
+  detect:
+    name: detect backend layout
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      workspace: ${{ steps.detect.outputs.workspace }}
+      integration: ${{ steps.detect.outputs.integration }}
+      services: ${{ steps.detect.outputs.services }}
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Detect go.work, integration tests and services
+        id: detect
+        run: |
+          set -euo pipefail
+          if [[ -f backend/go.work ]]; then
+            echo "workspace=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "workspace=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::backend/go.work not found; skipping backend checks until the Go workspace lands."
+          fi
+
+          if [[ -d backend/tests/integration ]]; then
+            echo "integration=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "integration=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::backend/tests/integration not found; skipping integration tests."
+          fi
+
+          if compgen -G 'backend/services/*/' > /dev/null; then
+            echo "services=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "services=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No directories under backend/services; skipping arm64 cross-compile."
+          fi
+
+  verify:
+    name: vet, govulncheck & unit tests
+    needs: detect
+    if: needs.detect.outputs.workspace == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            backend/go.work
+            backend/go.work.sum
+            backend/**/go.sum
+
+      - name: go version
+        run: go version && go env GOWORK
+
+      # `./...` at backend/ fails with "directory prefix . does not contain modules
+      # listed in go.work" because there is no root go.mod, so every tool below
+      # runs inside each go.work member instead.
+      - name: List go.work modules
+        id: modules
+        run: |
+          set -euo pipefail
+          list="$RUNNER_TEMP/go-modules.txt"
+          go work edit -json \
+            | jq -r '.Use // [] | .[].DiskPath' \
+            | while IFS= read -r p; do realpath -m --relative-to=. "$p"; done \
+            | sort -u > "$list"
+
+          missing=0
+          while IFS= read -r mod; do
+            if [[ ! -f "$mod/go.mod" ]]; then
+              echo "::error file=backend/go.work::go.work lists $mod but backend/$mod/go.mod does not exist"
+              missing=1
+            fi
+          done < "$list"
+
+          # A go.mod that is not in go.work would be silently skipped by this job.
+          while IFS= read -r gomod; do
+            mod="$(realpath -m --relative-to=. "$(dirname "$gomod")")"
+            if ! grep -qxF "$mod" "$list"; then
+              echo "::warning file=backend/$mod/go.mod::backend/$mod is a Go module but is not listed in backend/go.work; it is not vetted or tested."
+            fi
+          done < <(find . -name go.mod -not -path '*/vendor/*' -not -path '*/testdata/*')
+
+          count="$(wc -l < "$list" | tr -d ' ')"
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+          if (( count == 0 )); then
+            echo "::notice::backend/go.work has no use directives; skipping vet, govulncheck and tests."
+          else
+            echo "go.work modules ($count):"
+            sed 's/^/  /' "$list"
+          fi
+          exit "$missing"
+
+      - name: go vet
+        if: steps.modules.outputs.count != '0'
+        env:
+          MODULES: ${{ steps.modules.outputs.list }}
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r mod; do
+            echo "::group::go vet ./... ($mod)"
+            (cd "$mod" && go vet ./...) || { echo "::error::go vet failed in backend/$mod"; fail=1; }
+            echo "::endgroup::"
+          done < "$MODULES"
+          exit "$fail"
+
+      - name: Install govulncheck
+        if: steps.modules.outputs.count != '0'
+        run: go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
+
+      - name: govulncheck
+        if: steps.modules.outputs.count != '0'
+        env:
+          MODULES: ${{ steps.modules.outputs.list }}
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r mod; do
+            echo "::group::govulncheck ./... ($mod)"
+            (cd "$mod" && govulncheck ./...) || { echo "::error::govulncheck failed in backend/$mod"; fail=1; }
+            echo "::endgroup::"
+          done < "$MODULES"
+          exit "$fail"
+
+      - name: go test -race -cover
+        if: steps.modules.outputs.count != '0'
+        env:
+          MODULES: ${{ steps.modules.outputs.list }}
+        run: |
+          set -euo pipefail
+          fail=0
+          while IFS= read -r mod; do
+            echo "::group::go test -race -cover ./... ($mod)"
+            (cd "$mod" && go test -race -cover ./...) || { echo "::error::go test failed in backend/$mod"; fail=1; }
+            echo "::endgroup::"
+          done < "$MODULES"
+          exit "$fail"
+
+  integration:
+    name: integration tests
+    needs: detect
+    if: needs.detect.outputs.workspace == 'true' && needs.detect.outputs.integration == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            backend/go.work
+            backend/go.work.sum
+            backend/**/go.sum
+
+      - name: Docker info (Testcontainers)
+        run: docker version
+
+      - name: go test -tags=integration
+        run: go test -tags=integration -race -v ./tests/integration/...
+
+  build-arm64:
+    name: cross-compile linux/arm64 static binaries
+    needs: detect
+    if: needs.detect.outputs.workspace == 'true' && needs.detect.outputs.services == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            backend/go.work
+            backend/go.work.sum
+            backend/**/go.sum
+
+      - name: Build and verify static arm64 binaries
+        env:
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          expected=(core-api gateway-ws media-worker notify-worker)
+          for svc in "${expected[@]}"; do
+            [[ -d "services/$svc" ]] || echo "::notice::backend/services/$svc not present yet; skipping."
+          done
+
+          out="$RUNNER_TEMP/arm64"
+          mkdir -p "$out"
+          {
+            echo "### linux/arm64 static binaries"
+            echo
+            echo "| service | binary | bytes |"
+            echo "|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          fail=0
+          built=0
+          for dir in services/*/; do
+            svc="$(basename "$dir")"
+            mapfile -t mains < <(go list -f '{{if eq .Name "main"}}{{.ImportPath}}{{end}}' "./services/$svc/..." | sed '/^$/d')
+            if (( ${#mains[@]} == 0 )); then
+              echo "::error::backend/services/$svc has no main package to build."
+              fail=1
+              continue
+            fi
+            for pkg in "${mains[@]}"; do
+              name="$(basename "$pkg")"
+              bin="$out/$svc/$name"
+              echo "Building $pkg -> $bin"
+              go build -trimpath -ldflags='-s -w' -o "$bin" "$pkg"
+
+              info="$(file -b "$bin")"
+              echo "  $info"
+              if [[ "$info" != *"ARM aarch64"* || "$info" != *"statically linked"* ]]; then
+                echo "::error::$svc/$name is not a static linux/arm64 binary: $info"
+                fail=1
+              fi
+              size="$(stat -c %s "$bin")"
+              echo "  size: $size bytes"
+              echo "| $svc | $name | $size |" >> "$GITHUB_STEP_SUMMARY"
+              built=$((built + 1))
+            done
+          done
+
+          echo "Built $built binaries."
+          exit "$fail"
