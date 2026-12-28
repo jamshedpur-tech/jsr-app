@@ -13,6 +13,13 @@ import tech.jamshedpur.app.ui.theme.*
 
 private const val MaxLength = 4000
 
+private fun limitComposerText(text: String): String {
+    if (text.length <= MaxLength) return text
+    // Keep the counter's UTF-16 limit without splitting a supplementary character.
+    val end = if (text[MaxLength - 1].isHighSurrogate()) MaxLength - 1 else MaxLength
+    return text.take(end)
+}
+
 @Composable
 fun MessageComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier = Modifier) {
     Column(
@@ -58,7 +65,7 @@ fun MessageComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier
             OledIconButton(JsrIcons.Attach, "Attach image", actions.onAttach, tint = TextSecondary)
             BasicTextField(
                 value = text,
-                onValueChange = { if (it.length <= MaxLength) actions.onTextChange(it) },
+                onValueChange = { actions.onTextChange(limitComposerText(it)) },
                 modifier = Modifier.weight(1f).heightIn(min = MinTouchTarget).padding(horizontal = Sm),
                 textStyle = MessageBody.copy(color = TextPrimary),
                 cursorBrush = SolidColor(MoltenAmber),

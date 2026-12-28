@@ -62,7 +62,7 @@ fun buildChatTimeline(
             !previous.isDeleted && !message.isDeleted &&
             epochMillis(message) - epochMillis(previous) in 0L..300_000L
         add(ChatTimelineItem.MessageItem(message, grouped))
-        if (!sameDay) add(ChatTimelineItem.DateDivider(message.dateGroupLabel, message.dateGroupLabel))
+        if (!sameDay) add(ChatTimelineItem.DateDivider(id = message.localKey, label = message.dateGroupLabel))
     }
 }
 
