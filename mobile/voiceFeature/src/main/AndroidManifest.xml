@@ -1,0 +1,9 @@
+<manifest xmlns:dist="http://schemas.android.com/apk/distribution">
+    <!-- AGP derives the split name voiceFeature from the Gradle module. -->
+    <dist:module dist:instant="false" dist:title="@string/voice_feature_title">
+        <dist:delivery>
+            <dist:on-demand />
+        </dist:delivery>
+        <dist:fusing dist:include="true" />
+    </dist:module>
+</manifest>
