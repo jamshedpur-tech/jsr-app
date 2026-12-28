@@ -109,7 +109,13 @@ func (g *Generator) NodeID() uint16 { return uint16(g.node) }
 // Next returns a new ID strictly greater than every ID previously returned by
 // this generator.
 func (g *Generator) Next() (int64, error) {
-	var deadline time.Time // set on the first wait for an exhausted millisecond
+	// The stall timer covers one exhausted millisecond. Peers can advance the
+	// timestamp and drain the new range while this caller sleeps; that means
+	// the clock is moving, so the timer restarts whenever waitMs changes.
+	var (
+		deadline time.Time // zero until the first wait on waitMs
+		waitMs   int64     // exhausted lastMs the deadline belongs to
+	)
 	for {
 		// Load state before reading the clock: a goroutine preempted between
 		// the two reads then sees a fresh clock against older state (a lost CAS
@@ -136,9 +142,11 @@ func (g *Generator) Next() (int64, error) {
 			next = old + 1
 		default:
 			// Sequence for lastMs is exhausted; wait for the clock to pass it.
+			// lastMs never decreases, so a different value means it advanced.
 			now := time.Now()
-			if deadline.IsZero() {
+			if deadline.IsZero() || lastMs != waitMs {
 				deadline = now.Add(MaxClockSkew + time.Millisecond)
+				waitMs = lastMs
 			} else if now.After(deadline) {
 				return 0, fmt.Errorf("%w: waited %v", ErrClockStalled, MaxClockSkew+time.Millisecond)
 			}

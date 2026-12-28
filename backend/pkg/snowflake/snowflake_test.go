@@ -379,6 +379,44 @@ func TestSequenceExhaustionStalledClock(t *testing.T) {
 	})
 }
 
+// TestSequenceExhaustionSuccessiveMillis covers a caller that loses every
+// millisecond to peers: each time the clock advances, a peer drains the whole
+// sequence for the new millisecond before the caller can claim an ID. The clock
+// keeps moving, so the caller must keep waiting instead of reporting
+// ErrClockStalled once the total wait exceeds the per-millisecond budget.
+func TestSequenceExhaustionSuccessiveMillis(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const contendedFor = 4 * (MaxClockSkew + time.Millisecond)
+		start := time.Now() // synctest fake time, advanced by Next's sleeps
+		var g *Generator
+		clock := func() time.Time {
+			now := base.Add(time.Since(start))
+			if time.Since(start) < contendedFor {
+				// Simulate a peer that claimed every ID in the current ms.
+				ms := uint64(now.UnixMilli() - Epoch)
+				if old := g.state.Load(); old>>SequenceBits < ms {
+					g.state.Store(ms<<SequenceBits | MaxSequence)
+				}
+			}
+			return now
+		}
+		g = mustNew(t, 7, WithClock(clock))
+		g.state.Store(uint64(base.UnixMilli()-Epoch)<<SequenceBits | MaxSequence)
+
+		id, err := g.Next()
+		if err != nil {
+			t.Fatalf("Next with an advancing clock: %v", err)
+		}
+		if waited := time.Since(start); waited < contendedFor {
+			t.Fatalf("Next returned after %v, expected it to wait out %v of contention", waited, contendedFor)
+		}
+		if got := ExtractTime(id); got.Before(base.Add(contendedFor)) || ExtractSequence(id) != 0 {
+			t.Fatalf("id time=%v seq=%d, want first ID of a ms at or after %v",
+				got, ExtractSequence(id), base.Add(contendedFor))
+		}
+	})
+}
+
 // TestConcurrentClockJitter runs many goroutines while another goroutine moves
 // the injected clock forward with backwards jitter inside the tolerance. It
 // runs in a synctest bubble so waits on exhausted milliseconds use fake time
