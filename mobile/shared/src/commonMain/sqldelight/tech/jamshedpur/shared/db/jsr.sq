@@ -40,6 +40,7 @@ CREATE TABLE channel (
 CREATE TABLE message (
     local_id INTEGER PRIMARY KEY AUTOINCREMENT,
     server_id INTEGER,
+    sort_key INTEGER NOT NULL,
     channel_id INTEGER NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
     author_id INTEGER NOT NULL,
     author_handle TEXT NOT NULL,
@@ -58,7 +59,7 @@ CREATE TABLE message (
     UNIQUE(channel_id, client_nonce)
 );
 
-CREATE INDEX idx_message_channel_order ON message(channel_id, COALESCE(server_id, created_at_ms) DESC);
+CREATE INDEX idx_message_channel_sort ON message(channel_id, sort_key DESC, local_id DESC);
 CREATE INDEX idx_message_server_id ON message(channel_id, server_id);
 
 CREATE TABLE member (
@@ -110,7 +111,7 @@ SELECT * FROM channel WHERE id = ?;
 
 observeMessages:
 SELECT * FROM message WHERE channel_id = ?
-ORDER BY COALESCE(server_id, created_at_ms) DESC, local_id DESC
+ORDER BY sort_key DESC, local_id DESC
 LIMIT :pageSize OFFSET :pageOffset;
 
 selectMessage:
@@ -119,13 +120,17 @@ SELECT * FROM message WHERE channel_id = ? AND client_nonce = ?;
 insertOptimistic:
 INSERT OR IGNORE INTO message (
     channel_id, author_id, author_handle, author_display_name, author_avatar_key,
-    author_verified_badge, client_nonce, body, reply_to_id, attachments_json, created_at_ms, status
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING');
+    author_verified_badge, client_nonce, body, reply_to_id, attachments_json,
+    created_at_ms, status, sort_key
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, :created_at_ms, 'PENDING',
+    -- Last possible Snowflake in this millisecond, relative to 2026-01-01 UTC.
+    (MAX(:created_at_ms - 1767225600000, 0) << 22) | 4194303
+);
 
 -- A late acknowledgement must never overwrite the authoritative creation event.
 reconcileAck:
-UPDATE message SET server_id = ?, created_at_ms = ?, status = 'SENT'
-WHERE channel_id = ? AND client_nonce = ? AND server_id IS NULL;
+UPDATE message SET server_id = :server_id, sort_key = :server_id, created_at_ms = :created_at_ms, status = 'SENT'
+WHERE channel_id = :channel_id AND client_nonce = :client_nonce AND server_id IS NULL;
 
 markFailed:
 UPDATE message SET status = 'FAILED'
@@ -201,16 +206,16 @@ reconcileCreated {
     INSERT OR IGNORE INTO message (
         server_id, channel_id, author_id, author_handle, author_display_name, author_avatar_key,
         author_verified_badge, client_nonce, body, reply_to_id, attachments_json, reactions_json,
-        created_at_ms, edited_at_ms, deleted
+        created_at_ms, edited_at_ms, deleted, sort_key
     ) VALUES (:serverId, :channelId, :authorId, :handle, :displayName, :avatarKey,
               :badge, :nonce, :body, :replyToId, :attachments, :reactions,
-              :createdAt, :editedAt, :deleted);
-    UPDATE message SET server_id = :serverId, author_id = :authorId, author_handle = :handle,
+              :createdAt, :editedAt, :deleted, :serverId);
+    UPDATE message SET server_id = :serverId, sort_key = :serverId, author_handle = :handle,
         author_display_name = :displayName, author_avatar_key = :avatarKey,
         author_verified_badge = :badge, body = :body, reply_to_id = :replyToId,
         attachments_json = :attachments, reactions_json = :reactions, status = 'SENT',
         created_at_ms = :createdAt, edited_at_ms = :editedAt, deleted = :deleted
-    WHERE channel_id = :channelId AND client_nonce = :nonce AND deleted = 0
+    WHERE channel_id = :channelId AND author_id = :authorId AND client_nonce = :nonce AND deleted = 0
       AND (server_id IS NULL OR server_id = :serverId)
       AND (edited_at_ms IS NULL OR edited_at_ms < :editedAt OR :deleted = 1);
 }
