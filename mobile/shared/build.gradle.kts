@@ -41,6 +41,7 @@ kotlin {
             implementation(kotlin("test"))
             implementation(libs.coroutines.test)
             implementation(libs.turbine)
+            implementation(libs.ktor.mock)
         }
     }
 }
@@ -59,7 +60,7 @@ sqldelight {
             dialect("app.cash.sqldelight:sqlite-3-24-dialect:2.4.1")
             packageName.set("tech.jamshedpur.shared.db")
             verifyMigrations.set(true)
-            schemaOutputDirectory.set(layout.projectDirectory.dir("src/commonMain/sqldelight/databases"))
+            schemaOutputDirectory.set(layout.projectDirectory.dir("src/commonMain/sqldelight/tech/jamshedpur/shared/db/databases"))
         }
     }
 }
