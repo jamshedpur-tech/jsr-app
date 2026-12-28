@@ -7,6 +7,7 @@ import (
 	"net/mail"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -25,11 +26,13 @@ type Handler struct {
 		Begin(context.Context) (pgx.Tx, error)
 		Exec(context.Context, string, ...any) (pgconn.CommandTag, error)
 	}
-	IDs     *snowflake.Generator
-	Signer  *pkgauth.Signer
-	Google  GoogleVerifier
-	Config  config.Config
-	OTPRate httpx.RateLimiter
+	IDs       *snowflake.Generator
+	Signer    *pkgauth.Signer
+	Google    GoogleVerifier
+	Config    config.Config
+	OTPRate   httpx.RateLimiter
+	dailyMu   sync.Mutex
+	dailyRate httpx.RateLimiter
 }
 
 func (h *Handler) Register(m *http.ServeMux) {

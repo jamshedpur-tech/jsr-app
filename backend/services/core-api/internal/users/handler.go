@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -21,7 +22,7 @@ type Handler struct{ DB *pgxpool.Pool }
 var handle = regexp.MustCompile("^[a-z0-9_]{3,24}$")
 var objectKey = regexp.MustCompile("^[a-zA-Z0-9_./-]{1,512}$")
 
-func validProfile(q *pb.UpdateProfileRequest) bool {
+func validProfile(q *pb.UpdateProfileRequest, userID int64) bool {
 	if q.Handle == nil && q.DisplayName == nil && q.AvatarKey == nil {
 		return false
 	}
@@ -35,7 +36,12 @@ func validProfile(q *pb.UpdateProfileRequest) bool {
 		}
 	}
 	key := q.GetAvatarKey()
-	return key == "" || (fs.ValidPath(key) && key != "." && objectKey.MatchString(key))
+	if key == "" {
+		return true
+	}
+	owner := strconv.FormatInt(userID, 10) + "/"
+	return fs.ValidPath(key) && objectKey.MatchString(key) &&
+		(strings.HasPrefix(key, "avatars/"+owner) || strings.HasPrefix(key, "media/"+owner))
 }
 
 func (h Handler) Update(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +54,7 @@ func (h Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if !auth.ReadRequest(w, r, &q) {
 		return
 	}
-	if !validProfile(&q) {
+	if !validProfile(&q, claims.UserID) {
 		httpx.WriteError(w, 400, httpx.CodeBadRequest, "invalid profile")
 		return
 	}

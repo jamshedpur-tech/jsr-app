@@ -17,6 +17,8 @@ import (
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/httpx"
 )
 
+const maxOTPAttempts = 5
+
 func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 	var q pb.OtpRequest
 	if !ReadRequest(w, r, &q) {
@@ -28,7 +30,16 @@ func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	decision, err := h.OTPRate.Allow(ctx, hex.EncodeToString(pkgauth.HashToken(email)))
+	key := hex.EncodeToString(pkgauth.HashToken(email))
+	decision, err := h.OTPRate.Allow(ctx, key)
+	if err == nil && decision.Allowed {
+		daily, initErr := h.mailboxLimiter()
+		if initErr != nil {
+			unavailable(w)
+			return
+		}
+		decision, err = daily.Allow(ctx, key)
+	}
 	if err != nil {
 		unavailable(w)
 		return
@@ -47,16 +58,24 @@ func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	_, err = h.DB.Exec(ctx, `INSERT INTO email_otps(email,code_hash,expires_at,attempts)
+	tag, err := h.DB.Exec(ctx, `INSERT INTO email_otps(email,code_hash,expires_at,attempts)
  VALUES($1,$2,now()+interval '10 minutes',0)
- ON CONFLICT(email) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at,attempts=0,created_at=now()`, email, hash)
+ ON CONFLICT(email) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at,
+ attempts=CASE WHEN email_otps.expires_at > now() THEN email_otps.attempts ELSE 0 END,
+ created_at=now()
+ WHERE email_otps.attempts < $3 OR email_otps.expires_at <= now()`, email, hash, maxOTPAttempts)
 	if err != nil {
 		unavailable(w)
 		return
 	}
+	if tag.RowsAffected() == 0 {
+		httpx.WriteError(w, 429, httpx.CodeRateLimited, "try again later")
+		return
+	}
 	result, err := h.deliver(ctx, email, code)
 	if err != nil {
-		_, _ = h.DB.Exec(ctx, "DELETE FROM email_otps WHERE email=$1 AND code_hash=$2", email, hash)
+		// Invalidate the undelivered code without erasing prior failures.
+		_, _ = h.DB.Exec(ctx, "UPDATE email_otps SET code_hash='' WHERE email=$1 AND code_hash=$2", email, hash)
 		unavailable(w)
 		return
 	}
@@ -113,7 +132,7 @@ func consumeOTP(ctx context.Context, tx pgx.Tx, email, code string) (bool, error
 	var expired bool
 	err := tx.QueryRow(ctx, `SELECT code_hash,attempts,expires_at<=clock_timestamp()
  FROM email_otps WHERE email=$1 FOR UPDATE`, email).Scan(&hash, &attempts, &expired)
-	if err != nil || expired || attempts >= 5 {
+	if err != nil || expired || attempts >= maxOTPAttempts {
 		return false, err
 	}
 	if !pkgauth.VerifyOTP(code, hash) {

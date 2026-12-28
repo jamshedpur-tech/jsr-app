@@ -50,11 +50,16 @@ func TestPostgresAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limit, err := httpx.NewMemoryRateLimiter(httpx.Limit{Burst: 1, Interval: time.Minute}, nil)
+	now := time.Now()
+	limit, err := httpx.NewMemoryRateLimiter(httpx.Limit{Burst: 1, Interval: time.Minute}, func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
 	h := Handler{DB: pool, IDs: ids, Signer: testSigner(t), OTPRate: limit}
+	h.dailyRate, err = httpx.NewMemoryRateLimiter(httpx.Limit{Burst: dailyOTPRequests, Interval: 24 * time.Hour}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.Config.AppEnv = "dev"
 	mux := http.NewServeMux()
 	h.Register(mux)
@@ -81,19 +86,24 @@ func TestPostgresAuth(t *testing.T) {
 	post("otp/request", req, &hint, 200)
 	post("otp/request", req, nil, 429)
 	verify := &pb.OtpVerifyRequest{Email: email, DeviceId: "phone", Otp: "wrong"}
-	for range 5 {
+	for range 4 {
 		post("otp/verify", verify, nil, 401)
 	}
+	now = now.Add(time.Minute)
+	post("otp/request", req, &hint, 200)
+	post("otp/verify", verify, nil, 401)
+	now = now.Add(time.Minute)
+	post("otp/request", req, nil, 429)
 	verify.Otp = hint.GetDevOtpHint()
 	post("otp/verify", verify, nil, 401)
-	tag, err := pool.Exec(ctx, "UPDATE email_otps SET attempts=0,expires_at=now() WHERE attempts=5")
+	tag, err := pool.Exec(ctx, "UPDATE email_otps SET expires_at=now() WHERE attempts=5")
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatal("failed attempts lost", err)
 	}
 	post("otp/verify", verify, nil, 401)
-	if _, err = pool.Exec(ctx, "UPDATE email_otps SET expires_at=now()+interval '10 minutes'"); err != nil {
-		t.Fatal(err)
-	}
+	now = now.Add(time.Minute)
+	post("otp/request", req, &hint, 200)
+	verify.Otp = hint.GetDevOtpHint()
 	var first, second pb.AuthTokens
 	post("otp/verify", verify, &first, 200)
 	post("otp/verify", verify, nil, 401)
