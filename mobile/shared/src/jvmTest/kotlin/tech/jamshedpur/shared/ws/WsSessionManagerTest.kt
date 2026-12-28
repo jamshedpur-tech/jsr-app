@@ -116,6 +116,28 @@ class WsSessionManagerTest {
     }
 
     @Test
+    fun cappedBackoffStillAddsJitter() = runTest {
+        var attempts = 0
+        val manager = WsSessionManager(
+            backgroundScope,
+            WsTransport {
+                attempts++
+                error("offline")
+            },
+            tokens,
+            jitterMs = { it / 10 },
+            nowMs = { currentTime },
+        )
+        manager.connect()
+        tick(34_100) // First five retries total 31 seconds plus 10% jitter.
+        assertEquals(6, attempts)
+        tick(32_999)
+        assertEquals(6, attempts)
+        tick(1)
+        assertEquals(7, attempts)
+    }
+
+    @Test
     fun idleWatchdogClosesAfter45SecondsDespiteOutgoingPing() = runTest {
         val manager = manager()
         authenticate(manager)
@@ -155,18 +177,39 @@ class WsSessionManagerTest {
     }
 
     @Test
-    fun forceResyncHonorsServerMinimumBeyondLocalCap() = runTest {
+    fun longHeartbeatGetsFifteenSecondsOfGrace() = runTest {
+        val manager = manager()
+        authenticate(manager, 60_000)
+        tick(74_999)
+        assertEquals(LIVE, manager.state.value)
+        assertEquals(PingFrame(60_000), socket.sent.last().ping)
+        tick(1)
+        assertEquals(BACKOFF, manager.state.value)
+    }
+
+    @Test
+    fun resyncReplaysToLateCollectorAfterClose4008() = runTest {
         val manager = manager()
         authenticate(manager)
-        manager.resyncRequired.test {
-            socket.incoming.send(ServerFrame(force_resync = ForceResync("gap", 35_000)))
-            assertEquals("gap", awaitItem())
-            tick(34_999)
-            assertTrue(socket.closed)
-            assertEquals(BACKOFF, manager.state.value)
-            tick(1)
-            assertEquals(2, sockets.size)
-        }
+        socket.incoming.close(WsTransport.Closed(4008))
+        runCurrent()
+        assertTrue(socket.closed)
+        manager.resyncRequired.test { assertEquals("4008", awaitItem()) }
+    }
+
+    @Test
+    fun forceResyncClampsServerDelayToThirtySeconds() = runTest {
+        val manager = manager()
+        authenticate(manager)
+        socket.incoming.send(ServerFrame(force_resync = ForceResync("gap", 35_000)))
+        runCurrent()
+        assertTrue(socket.closed)
+        manager.resyncRequired.test { assertEquals("gap", awaitItem()) }
+        tick(29_999)
+        assertEquals(BACKOFF, manager.state.value)
+        assertEquals(1, sockets.size)
+        tick(1)
+        assertEquals(2, sockets.size)
     }
 
     @Test

@@ -2,6 +2,7 @@ package tech.jamshedpur.shared.ws
 
 import jsr.v1.*
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
@@ -21,10 +22,18 @@ class WsSessionManager(
     private val nowMs: () -> Long = monotonicClock(),
 ) {
     private val status = MutableStateFlow(WsConnectionState.DISCONNECTED)
-    private val frames = MutableSharedFlow<ServerFrame>(extraBufferCapacity = 64)
-    private val resync = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    private val frames = MutableSharedFlow<ServerFrame>(
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    private val resync = MutableSharedFlow<String>(
+        replay = 1,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
     private val latency = MutableStateFlow<Long?>(null)
     val state = status.asStateFlow()
+    /** Live frames only. Slow collectors can miss the oldest buffered frames. */
     val events = frames.asSharedFlow()
     val resyncRequired = resync.asSharedFlow()
     val latencyMs = latency.asStateFlow()
@@ -157,8 +166,10 @@ class WsSessionManager(
                 } finally {
                     val retry = currentCoroutineContext().isActive
                     if (retry) {
-                        val minimum = signal?.retry_after_ms?.toUInt()?.toLong() ?: 0L
-                        val wait = (backoff + jitterMs(backoff)).coerceIn(1, 30_000)
+                        val minimum = (signal?.retry_after_ms?.toUInt()?.toLong() ?: 0L)
+                            .coerceIn(0L, 30_000L)
+                        // The base is capped, but jitter still spreads retries at the cap.
+                        val wait = backoff + jitterMs(backoff)
                         retryAt = nowMs() + maxOf(minimum, wait)
                         backoff = minOf(backoff * 2, 30_000)
                     }
@@ -218,18 +229,18 @@ class WsSessionManager(
                 throw IllegalStateException("Socket writer cancelled", cancelled)
             }
         }
+        val intervalMs = auth.heartbeat_interval_ms.toUInt().toLong().takeIf { it > 0 } ?: 30_000L
+        val silenceTimeoutMs = maxOf(45_000L, intervalMs + 15_000L)
         launch {
-            val interval = auth.heartbeat_interval_ms.toUInt().toLong().takeIf { it > 0 } ?: 30_000L
             while (isActive) {
-                delay(interval)
+                delay(intervalMs)
                 data.withLock { enqueue { ClientFrame(it, ping = PingFrame(nowMs())) } }
             }
         }
         while (isActive) {
-            val frame = withTimeout(45_000) { receive(socket) }
+            val frame = withTimeout(silenceTimeoutMs) { receive(socket) }
             frame.pong?.let { latency.value = (nowMs() - it.client_time_ms).coerceAtLeast(0) }
-            // A stalled subscriber must not suspend the watchdog or silently lose deltas.
-            if (!frames.tryEmit(frame)) throw Resync(ForceResync("slow consumer"))
+            frames.tryEmit(frame)
         }
     }
 }

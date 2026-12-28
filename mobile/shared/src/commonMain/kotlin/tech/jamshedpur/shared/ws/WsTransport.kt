@@ -9,6 +9,7 @@ import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
 import jsr.v1.ClientFrame
 import jsr.v1.ServerFrame
+import kotlinx.coroutines.cancel
 
 fun interface WsTransport {
     suspend fun open(): Connection
@@ -47,7 +48,13 @@ class KtorWsTransport(private val client: HttpClient, private val url: String) :
                 return ServerFrame.ADAPTER.decode(frame.readBytes())
             }
 
-            override suspend fun close() = session.close()
+            override suspend fun close() {
+                try {
+                    session.close()
+                } finally {
+                    runCatching { session.cancel() }.getOrDefault(Unit)
+                }
+            }
         }
     }
 }
