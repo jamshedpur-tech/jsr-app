@@ -1,0 +1,233 @@
+CREATE TABLE local_user (
+    id INTEGER PRIMARY KEY,
+    handle TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    avatar_key TEXT,
+    email TEXT NOT NULL,
+    verified_badge INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE community (
+    id INTEGER PRIMARY KEY,
+    slug TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    icon_key TEXT,
+    owner_id INTEGER NOT NULL,
+    invite_code TEXT NOT NULL,
+    is_public INTEGER NOT NULL DEFAULT 1,
+    member_count INTEGER NOT NULL DEFAULT 0,
+    category TEXT NOT NULL DEFAULT 'City',
+    is_joined INTEGER NOT NULL DEFAULT 1,
+    updated_at_ms INTEGER NOT NULL
+);
+
+CREATE TABLE channel (
+    id INTEGER PRIMARY KEY,
+    community_id INTEGER NOT NULL REFERENCES community(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    kind INTEGER NOT NULL DEFAULT 1,
+    slowmode_sec INTEGER NOT NULL DEFAULT 0,
+    position INTEGER NOT NULL DEFAULT 0,
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    unread_count INTEGER NOT NULL DEFAULT 0,
+    mention_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE message (
+    local_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER,
+    sort_key INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL REFERENCES channel(id) ON DELETE CASCADE,
+    author_id INTEGER NOT NULL,
+    author_handle TEXT NOT NULL,
+    author_display_name TEXT NOT NULL,
+    author_avatar_key TEXT,
+    author_verified_badge INTEGER NOT NULL DEFAULT 0,
+    client_nonce TEXT NOT NULL,
+    body TEXT NOT NULL,
+    reply_to_id INTEGER,
+    attachments_json TEXT,
+    reactions_json TEXT,
+    status TEXT NOT NULL DEFAULT 'SENT',
+    created_at_ms INTEGER NOT NULL,
+    edited_at_ms INTEGER,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(channel_id, client_nonce)
+);
+
+CREATE INDEX idx_message_channel_sort ON message(channel_id, sort_key DESC, local_id DESC);
+CREATE INDEX idx_message_server_id ON message(channel_id, server_id);
+
+CREATE TABLE member (
+    community_id INTEGER NOT NULL,
+    user_id INTEGER NOT NULL,
+    handle TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    avatar_key TEXT,
+    verified_badge INTEGER NOT NULL DEFAULT 0,
+    role_bits INTEGER NOT NULL DEFAULT 1,
+    online INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (community_id, user_id)
+);
+
+CREATE TABLE read_state (
+    channel_id INTEGER PRIMARY KEY,
+    last_read_id INTEGER NOT NULL DEFAULT 0,
+    last_synced_id INTEGER NOT NULL DEFAULT 0,
+    mention_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE pending_upload (
+    client_nonce TEXT PRIMARY KEY,
+    channel_id INTEGER NOT NULL,
+    local_uri TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    object_key TEXT,
+    state TEXT NOT NULL DEFAULT 'QUEUED',
+    created_at_ms INTEGER NOT NULL
+);
+
+upsertLocalUser:
+INSERT OR REPLACE INTO local_user VALUES ?;
+
+selectLocalUser:
+SELECT * FROM local_user WHERE id = ?;
+
+selectCommunities:
+SELECT * FROM community ORDER BY name, id;
+
+selectCommunity:
+SELECT * FROM community WHERE id = ?;
+
+selectChannels:
+SELECT * FROM channel WHERE community_id = ? ORDER BY position, id;
+
+selectChannel:
+SELECT * FROM channel WHERE id = ?;
+
+observeMessages:
+SELECT * FROM message WHERE channel_id = ?
+ORDER BY sort_key DESC, local_id DESC
+LIMIT :pageSize OFFSET :pageOffset;
+
+selectMessage:
+SELECT * FROM message WHERE channel_id = ? AND client_nonce = ?;
+
+insertOptimistic:
+INSERT OR IGNORE INTO message (
+    channel_id, author_id, author_handle, author_display_name, author_avatar_key,
+    author_verified_badge, client_nonce, body, reply_to_id, attachments_json,
+    created_at_ms, status, sort_key
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, :created_at_ms, 'PENDING',
+    -- Last possible Snowflake in this millisecond, relative to 2026-01-01 UTC.
+    (MAX(:created_at_ms - 1767225600000, 0) << 22) | 4194303
+);
+
+-- A late acknowledgement must never overwrite the authoritative creation event.
+reconcileAck:
+UPDATE message SET server_id = :server_id, sort_key = :server_id, created_at_ms = :created_at_ms, status = 'SENT'
+WHERE channel_id = :channel_id AND client_nonce = :client_nonce AND server_id IS NULL;
+
+markFailed:
+UPDATE message SET status = 'FAILED'
+WHERE channel_id = ? AND client_nonce = ? AND status = 'PENDING';
+
+editMessage:
+UPDATE message SET body = :body, edited_at_ms = :editedAt
+WHERE channel_id = :channelId AND server_id = :serverId AND deleted = 0
+AND (edited_at_ms IS NULL OR edited_at_ms < :editedAt);
+
+softDeleteMessage:
+UPDATE message SET deleted = 1, body = '', attachments_json = NULL, reactions_json = NULL
+WHERE channel_id = ? AND server_id = ?;
+
+updateReactions:
+UPDATE message SET reactions_json = ?
+WHERE channel_id = ? AND server_id = ? AND deleted = 0;
+
+upsertMember:
+INSERT OR REPLACE INTO member VALUES ?;
+
+selectMembers:
+SELECT * FROM member WHERE community_id = ? ORDER BY display_name, user_id;
+
+updatePresence:
+UPDATE member SET online = ? WHERE user_id = ?;
+
+selectReadState:
+SELECT * FROM read_state WHERE channel_id = ?;
+
+upsertPendingUpload:
+INSERT OR REPLACE INTO pending_upload VALUES ?;
+
+selectPendingUpload:
+SELECT * FROM pending_upload WHERE client_nonce = ?;
+
+selectPendingUploads:
+SELECT * FROM pending_upload ORDER BY created_at_ms, client_nonce;
+
+updatePendingUpload:
+UPDATE pending_upload SET state = ?, object_key = ? WHERE client_nonce = ?;
+
+deletePendingUpload:
+DELETE FROM pending_upload WHERE client_nonce = ?;
+
+-- UPDATE + conditional INSERT keeps cascading children intact on pre-3.24 Android SQLite.
+upsertCommunity {
+    UPDATE community SET slug = :slug, name = :name, description = :description,
+        icon_key = :iconKey, owner_id = :ownerId, invite_code = :inviteCode,
+        is_public = :isPublic, member_count = :memberCount, category = :category,
+        is_joined = :isJoined, updated_at_ms = :updatedAt
+    WHERE id = :id;
+    INSERT INTO community
+    SELECT :id, :slug, :name, :description, :iconKey, :ownerId, :inviteCode, :isPublic,
+           :memberCount, :category, :isJoined, :updatedAt
+    WHERE NOT EXISTS (SELECT 1 FROM community WHERE id = :id);
+}
+
+upsertChannel {
+    UPDATE channel SET community_id = :communityId, name = :name, topic = :topic,
+        kind = :kind, slowmode_sec = :slowmodeSec, position = :position,
+        last_message_id = :lastMessageId, last_read_id = :lastReadId,
+        unread_count = :unreadCount, mention_count = :mentionCount
+    WHERE id = :id;
+    INSERT INTO channel
+    SELECT :id, :communityId, :name, :topic, :kind, :slowmodeSec, :position,
+           :lastMessageId, :lastReadId, :unreadCount, :mentionCount
+    WHERE NOT EXISTS (SELECT 1 FROM channel WHERE id = :id);
+}
+
+-- Keep the optimistic local_id. Replayed creation events cannot undo edits or tombstones.
+reconcileCreated {
+    INSERT OR IGNORE INTO message (
+        server_id, channel_id, author_id, author_handle, author_display_name, author_avatar_key,
+        author_verified_badge, client_nonce, body, reply_to_id, attachments_json, reactions_json,
+        created_at_ms, edited_at_ms, deleted, sort_key
+    ) VALUES (:serverId, :channelId, :authorId, :handle, :displayName, :avatarKey,
+              :badge, :nonce, :body, :replyToId, :attachments, :reactions,
+              :createdAt, :editedAt, :deleted, :serverId);
+    UPDATE message SET server_id = :serverId, sort_key = :serverId, author_handle = :handle,
+        author_display_name = :displayName, author_avatar_key = :avatarKey,
+        author_verified_badge = :badge, body = :body, reply_to_id = :replyToId,
+        attachments_json = :attachments, reactions_json = :reactions, status = 'SENT',
+        created_at_ms = :createdAt, edited_at_ms = :editedAt, deleted = :deleted
+    WHERE channel_id = :channelId AND author_id = :authorId AND client_nonce = :nonce AND deleted = 0
+      AND (server_id IS NULL OR server_id = :serverId)
+      AND (edited_at_ms IS NULL OR edited_at_ms < :editedAt OR :deleted = 1);
+}
+
+upsertReadState {
+    INSERT OR IGNORE INTO read_state(channel_id) VALUES (:channelId);
+    UPDATE read_state SET last_read_id = :lastReadId, mention_count = :mentions
+    WHERE channel_id = :channelId AND last_read_id <= :lastReadId;
+}
+
+advanceSyncCursor {
+    INSERT OR IGNORE INTO read_state(channel_id) VALUES (:channelId);
+    UPDATE read_state SET last_synced_id = :cursor
+    WHERE channel_id = :channelId AND last_synced_id < :cursor;
+}
