@@ -30,6 +30,7 @@ private class LengthCodes(first: Int, direct: Int, vararg widths: Int) {
 private val literals = LengthCodes(0, 16, 1, 1, 1, 1, 2, 2, 3, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
 private val matches = LengthCodes(3, 32, 1, 1, 1, 1, 2, 2, 3, 3, 4, 4, 5, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
 
+/** Decodes a single dictionary-free frame. Skippable and concatenated frames are unsupported. */
 internal class ZstdFrame(bytes: ByteArray) {
     private val input = ZstdInput(bytes)
     private var output = ByteArray(0)
@@ -58,7 +59,10 @@ internal class ZstdFrame(bytes: ByteArray) {
             val length = header shr 3
             require(length <= 131072)
             val start = size
-            when ((header shr 1) and 3) {
+            val type = (header shr 1) and 3
+            val payloadSize = if (type == 1) 1 else length
+            require(payloadSize <= data.size - offset) { "Truncated Zstd block" }
+            when (type) {
                 0 -> {
                     append(data, offset, length)
                     offset += length

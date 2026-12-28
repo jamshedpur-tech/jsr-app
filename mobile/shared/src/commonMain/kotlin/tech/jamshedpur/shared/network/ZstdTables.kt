@@ -64,7 +64,11 @@ internal class FseTable(val log: Int, counts: IntArray) {
 }
 
 internal class ZstdInput(val data: ByteArray, var offset: Int = 0) {
-    fun byte() = data[offset++].toInt() and 255
+    fun byte(): Int {
+        require(offset in data.indices) { "Truncated Zstd frame" }
+        return data[offset++].toInt() and 255
+    }
+
     fun little(n: Int): Int {
         var result = 0
         repeat(n) { result = result or (byte() shl (8 * it)) }

@@ -2,8 +2,11 @@ package tech.jamshedpur.shared.network
 
 import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsBytes
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.HttpHeaders
+import io.ktor.http.contentLength
+import io.ktor.utils.io.readBuffer
+import kotlinx.io.readByteArray
 import okio.Buffer
 import okio.GzipSource
 
@@ -16,7 +19,10 @@ internal val ContentEncoding = createClientPlugin("ContentEncoding") {
 }
 
 internal suspend fun HttpResponse.protobufBytes(): ByteArray {
-    val bytes = bodyAsBytes()
+    require((contentLength() ?: 0L) <= MAX_RESPONSE) { "Response exceeds 16 MiB" }
+    val input = bodyAsChannel().readBuffer(MAX_RESPONSE + 1L)
+    require(input.size <= MAX_RESPONSE) { "Response exceeds 16 MiB" }
+    val bytes = input.readByteArray()
     return when (headers[HttpHeaders.ContentEncoding]?.lowercase()) {
         "zstd" -> ZstdFrame(bytes).decode()
         "gzip" -> GzipSource(Buffer().write(bytes)).use { source ->

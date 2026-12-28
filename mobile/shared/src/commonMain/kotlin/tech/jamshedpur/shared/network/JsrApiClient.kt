@@ -7,9 +7,8 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.request.accept
 import io.ktor.client.request.bearerAuth
-import io.ktor.client.request.request
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
-import io.ktor.client.statement.HttpResponse
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
@@ -133,11 +132,18 @@ class JsrApiClient(
     }
 
     suspend fun logout() {
-        sessionLock.withLock {
-            val current = tokenStorage.read() ?: return
-            val body = LogoutRequest(current.refreshToken, current.deviceId).encode()
+        val current = sessionLock.withLock {
+            val tokens = tokenStorage.read() ?: return
             clearSession()
-            exchange(HttpMethod.Post, "/auth/logout", body, current.accessToken).requireSuccess()
+            tokens
+        }
+        try {
+            val body = LogoutRequest(current.refreshToken, current.deviceId).encode()
+            exchange(HttpMethod.Post, "/auth/logout", body, current.accessToken)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Remote revocation is best effort. Local logout is already complete.
         }
     }
 
@@ -202,9 +208,9 @@ class JsrApiClient(
         body: ByteArray?,
         adapter: ProtoAdapter<T>,
         authenticated: Boolean = true,
-    ): T = adapter.decode(send(method, path, body, authenticated).protobufBytes())
+    ): T = adapter.decode(send(method, path, body, authenticated))
 
-    private suspend fun send(method: HttpMethod, path: String, body: ByteArray?, authenticated: Boolean): HttpResponse {
+    private suspend fun send(method: HttpMethod, path: String, body: ByteArray?, authenticated: Boolean): ByteArray {
         if (!authenticated) return exchange(method, path, body, null).requireSuccess()
         val (attempt, tokens) = snapshot()
         val response = exchange(method, path, body, tokens?.accessToken)
@@ -215,7 +221,7 @@ class JsrApiClient(
     }
 
     private suspend fun exchange(method: HttpMethod, path: String, body: ByteArray?, access: String?) =
-        httpClient.request(root + path) {
+        httpClient.prepareRequest(root + path) {
             this.method = method
             accept(protobuf)
             if (access != null) bearerAuth(access)
@@ -223,10 +229,13 @@ class JsrApiClient(
                 contentType(protobuf)
                 setBody(body)
             }
+        }.execute { response ->
+            // Consume the channel here, before Ktor can buffer an unbounded body.
+            val bytes = if (response.status.isSuccess()) response.protobufBytes() else null
+            Reply(response.status, bytes)
         }
 
-    private fun HttpResponse.requireSuccess(): HttpResponse {
-        if (!status.isSuccess()) throw ApiException(status)
-        return this
+    private class Reply(val status: HttpStatusCode, val bytes: ByteArray?) {
+        fun requireSuccess(): ByteArray = bytes ?: throw ApiException(status)
     }
 }
