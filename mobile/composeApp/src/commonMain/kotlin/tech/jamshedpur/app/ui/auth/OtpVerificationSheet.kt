@@ -52,7 +52,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import tech.jamshedpur.app.ui.theme.JsrIcons
-import tech.jamshedpur.app.ui.theme.Lg
+import tech.jamshedpur.app.ui.theme.Md
 import tech.jamshedpur.app.ui.theme.MessageBody
 import tech.jamshedpur.app.ui.theme.MinTouchTarget
 import tech.jamshedpur.app.ui.theme.MoltenAmber
@@ -67,7 +67,6 @@ import tech.jamshedpur.app.ui.theme.SurfaceSlate
 import tech.jamshedpur.app.ui.theme.TextMuted
 import tech.jamshedpur.app.ui.theme.TextPrimary
 import tech.jamshedpur.app.ui.theme.TextSecondary
-import tech.jamshedpur.app.ui.theme.Xl
 import tech.jamshedpur.app.ui.theme.Xs
 import kotlin.time.TimeSource
 
@@ -98,10 +97,10 @@ fun OtpVerificationSheet(state: AuthUiState, onAction: (AuthAction) -> Unit) {
             JsrIcons.ArrowBack, "Change email", { onAction(AuthAction.ChangeEmail) },
             Modifier.offset(x = (-12).dp, y = (-12).dp), enabled = !state.busy, tint = TextPrimary,
         )
-        Spacer(Modifier.height(Lg))
+        Spacer(Modifier.height(Xs))
         AuthHeading("Check your email")
         SentTo(state.email, enabled = !state.busy) { onAction(AuthAction.ChangeEmail) }
-        Spacer(Modifier.height(Xl))
+        Spacer(Modifier.height(Md))
         key(state.email, state.otpRequestId) {
             DigitField(state.otp, !state.busy, verify) { code ->
                 onAction(AuthAction.OtpChanged(code))
@@ -124,15 +123,24 @@ fun OtpVerificationSheet(state: AuthUiState, onAction: (AuthAction) -> Unit) {
 // Separate items wrap cleanly on narrow screens and keep the address readable as its own node.
 @Composable
 private fun SentTo(email: String, enabled: Boolean, change: () -> Unit) {
-    val line = Modifier.heightIn(min = MinTouchTarget).wrapContentHeight(Alignment.CenterVertically)
-    FlowRow(Modifier.fillMaxWidth()) {
-        Text("Code sent to", line.padding(end = Xs), style = SubtitleText, color = TextSecondary, maxLines = 1)
-        Text(email, line, style = SubtitleText, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text("·", line.padding(horizontal = 6.dp), style = SubtitleText, color = TextMuted, maxLines = 1)
+    FlowRow(
+        Modifier.fillMaxWidth().padding(top = Xs),
+        horizontalArrangement = Arrangement.spacedBy(Xs),
+    ) {
+        Text(
+            "Code sent to", Modifier.align(Alignment.CenterVertically),
+            style = SubtitleText, color = TextSecondary, maxLines = 1,
+        )
+        Text(
+            email, Modifier.align(Alignment.CenterVertically),
+            style = SubtitleText, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
         Text(
             "Change",
-            Modifier.heightIn(min = MinTouchTarget)
+            Modifier.align(Alignment.CenterVertically)
+                .heightIn(min = MinTouchTarget)
                 .clickable(enabled = enabled, onClickLabel = "Change email", role = Role.Button, onClick = change)
+                .padding(horizontal = Xs)
                 .wrapContentHeight(Alignment.CenterVertically),
             style = SubtitleText.copy(fontWeight = FontWeight.Medium), color = MoltenAmber, maxLines = 1,
         )
