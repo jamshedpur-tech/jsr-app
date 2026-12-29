@@ -46,9 +46,14 @@ class WsSessionManager(
     private val data = Mutex()
     private var phase = WsConnectionState.DISCONNECTED
     private var draining = false
-    private var outbound: Channel<ClientFrame>? = null
+    private var outbound: Channel<Outbound>? = null
     private var seq = 0
     private var subscribedChannelIds = emptySet<Long>()
+    private var mapSubscribed = false
+    /** Completes once this session's subscribe_map frame is on the socket, or the session ends. */
+    private var mapWritten: CompletableDeferred<Unit>? = null
+    /** Write acks issued in the current session. Teardown releases any the socket never wrote. */
+    private val writeAcks = mutableListOf<CompletableDeferred<Unit>>()
     private var lastTyping: Long? = null
     private var retryAt = 0L
 
@@ -117,6 +122,39 @@ class WsSessionManager(
     private fun subscription(seq: Int, ids: Set<Long>) =
         ClientFrame(seq, subscribe = SubscribeChannelsRequest(ids.toList()))
 
+    /**
+     * Records the desired Radar subscription, including while offline. Reconnects re-send it.
+     * While connected this returns only after the frame is written to the socket, so an HTTP sync
+     * started afterwards cannot outrun it. If the socket dies first it returns once the session is
+     * torn down; the next session re-sends the frame before it reports LIVE.
+     */
+    suspend fun subscribeMap() {
+        val written = data.withLock {
+            if (!mapSubscribed) {
+                if (outbound != null) mapWritten = enqueueWritten { mapSubscription(it) }
+                mapSubscribed = true
+            }
+            mapWritten
+        }
+        written?.await()
+    }
+
+    suspend fun unsubscribeMap() {
+        data.withLock {
+            if (!mapSubscribed) return@withLock
+            mapSubscribed = false
+            mapWritten = null
+            if (outbound == null) return@withLock
+            try {
+                enqueue { ClientFrame(it, unsubscribe_map = UnsubscribeMapRequest(MAP_REGION)) }
+            } catch (_: IllegalStateException) {
+                // A full queue means a dying socket. The next session starts unsubscribed.
+            }
+        }
+    }
+
+    private fun mapSubscription(seq: Int) = ClientFrame(seq, subscribe_map = SubscribeMapRequest(MAP_REGION))
+
     /** Returns the correlation sequence once queued. Offline or full queues fail immediately. */
     suspend fun sendMessage(req: SendMessageRequest): Int = data.withLock {
         enqueue { ClientFrame(it, send_message = req) }
@@ -133,10 +171,23 @@ class WsSessionManager(
         lastTyping = now
     }
 
+    private class Outbound(val frame: ClientFrame, val written: CompletableDeferred<Unit>?)
+
     // Allocate and enqueue under the same lock so concurrent callers preserve wire order.
-    private fun enqueue(build: (Int) -> ClientFrame): Int {
+    private fun enqueue(build: (Int) -> ClientFrame): Int = push(build, null)
+
+    /** Like [enqueue], but the returned ack completes once the writer has sent the frame. */
+    private fun enqueueWritten(build: (Int) -> ClientFrame): CompletableDeferred<Unit> {
+        val written = CompletableDeferred<Unit>()
+        push(build, written)
+        writeAcks.removeAll { it.isCompleted }
+        writeAcks += written
+        return written
+    }
+
+    private fun push(build: (Int) -> ClientFrame, written: CompletableDeferred<Unit>?): Int {
         val queue = checkNotNull(outbound) { "WebSocket is offline" }
-        check(queue.trySend(build(++seq)).isSuccess) { "WebSocket queue full" }
+        check(queue.trySend(Outbound(build(++seq), written)).isSuccess) { "WebSocket queue full" }
         return seq
     }
 
@@ -177,7 +228,12 @@ class WsSessionManager(
                         data.withLock {
                             outbound = null
                             latency.value = null
-                            if (retry) transition(WsConnectionState.BACKOFF)
+                            transition(if (retry) WsConnectionState.BACKOFF else WsConnectionState.DISCONNECTED)
+                            // Unwritten frames die with the socket. Waiters resume and see the state
+                            // above, not LIVE. mapSubscribed stays set, so the next session re-sends it.
+                            writeAcks.forEach { it.complete(Unit) }
+                            writeAcks.clear()
+                            mapWritten = null
                         }
                         try {
                             withTimeoutOrNull(1_000) { socket?.close() }
@@ -214,15 +270,25 @@ class WsSessionManager(
     }
 
     private suspend fun live(socket: WsTransport.Connection, auth: AuthOk) = coroutineScope {
-        val queue = Channel<ClientFrame>(64)
-        data.withLock {
+        val queue = Channel<Outbound>(64)
+        val resubscribed = data.withLock {
             outbound = queue
-            if (subscribedChannelIds.isNotEmpty()) enqueue { subscription(it, subscribedChannelIds) }
-            transition(WsConnectionState.LIVE)
+            buildList {
+                if (subscribedChannelIds.isNotEmpty()) add(enqueueWritten { subscription(it, subscribedChannelIds) })
+                if (mapSubscribed) add(enqueueWritten { mapSubscription(it) }.also { mapWritten = it })
+            }
+        }
+        // LIVE starts HTTP syncs, so publish it only once the subscriptions are on the socket.
+        launch {
+            resubscribed.awaitAll()
+            data.withLock { transition(WsConnectionState.LIVE) }
         }
         launch {
             try {
-                for (frame in queue) socket.send(frame)
+                for (item in queue) {
+                    socket.send(item.frame)
+                    item.written?.complete(Unit)
+                }
             } catch (cancelled: CancellationException) {
                 // Transport-local cancellation must also stop the reader and heartbeat.
                 ensureActive()
@@ -244,6 +310,8 @@ class WsSessionManager(
         }
     }
 }
+
+private const val MAP_REGION = "jsr"
 
 private fun monotonicClock(): () -> Long {
     val origin = TimeSource.Monotonic.markNow()

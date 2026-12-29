@@ -190,8 +190,29 @@ class JsrApiClient(
         send(HttpMethod.Post, "/devices/push-token", request.encode(), true)
     }
 
-    suspend fun createReport(request: CreateReportRequest) =
-        post("/reports", request.encode(), ReportResponse.ADAPTER)
+    /** A non-zero [mapPinId] reports a Radar pin and overrides `request.map_pin_id`. */
+    suspend fun createReport(request: CreateReportRequest, mapPinId: Long = 0L): ReportResponse {
+        val body = if (mapPinId != 0L) request.copy(map_pin_id = mapPinId) else request
+        return post("/reports", body.encode(), ReportResponse.ADAPTER)
+    }
+
+    /** [sinceMs] is the previous `next_since_ms`; 0 requests a full snapshot. */
+    suspend fun getMapPins(sinceMs: Long = 0L): ListMapPinsResponse {
+        require(sinceMs >= 0)
+        return get("/map/pins?since=$sinceMs", ListMapPinsResponse.ADAPTER)
+    }
+
+    suspend fun createMapPin(request: CreateMapPinRequest): MapPin =
+        post("/map/pins", request.encode(), MapPin.ADAPTER)
+
+    /** [value] is +1 (confirm) or -1 (clear). */
+    suspend fun voteMapPin(pinId: Long, value: Int): VoteMapPinResponse =
+        post("/map/pins/$pinId/vote", VoteMapPinRequest(pin_id = pinId, value_ = value).encode(),
+            VoteMapPinResponse.ADAPTER)
+
+    suspend fun deleteMapPin(pinId: Long) {
+        send(HttpMethod.Delete, "/map/pins/$pinId", null, true)
+    }
 
     suspend fun presignMedia(request: PresignMediaRequest) =
         post("/media/presign", request.encode(), PresignMediaResponse.ADAPTER)
