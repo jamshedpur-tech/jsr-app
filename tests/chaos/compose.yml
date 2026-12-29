@@ -1,0 +1,17 @@
+# Only used on the disposable dev project. The three stream reservations
+# exceed the default 1 GB file store.
+services:
+  nats:
+    volumes:
+      - ${CHAOS_DIR}/nats.conf:/etc/nats/nats.conf:ro
+  core-api:
+    image: alpine:3
+    entrypoint: ["/app"]
+    volumes:
+      - ${CHAOS_DIR}/core-api:/app:ro
+  gateway-ws:
+    image: alpine:3
+    entrypoint: ["/app"]
+    restart: "no"
+    volumes:
+      - ${CHAOS_DIR}/gateway-ws:/app:ro
