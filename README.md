@@ -15,19 +15,19 @@ Redesigned with Google Labs [`@google/stitch-sdk`](https://github.com/google-lab
 
 | Intro Animation (`360 dp · 1.3×`) | R8 Release Auth (`2.66 MB`) | Email OTP (`360 dp · 1.3×`) | Onboarding (`360 dp · 1.3×`) |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/01_intro_360dp_13x.png" width="210" alt="JSR Classic OLED Intro Animation" /> | <img src="docs/screenshots/02_auth_r8_release.png" width="210" alt="R8 Release Auth Screen" /> | <img src="docs/screenshots/03_otp_360dp_13x.png" width="210" alt="Email OTP 6-Box Verification" /> | <img src="docs/screenshots/04_onboarding_360dp_13x.png" width="210" alt="Profile Onboarding Screen" /> |
+| <img src="docs/screenshots/stitch/01_intro_360dp_13x.png" width="210" alt="JSR Classic OLED Intro Animation" /> | <img src="docs/screenshots/stitch/02_auth_r8_release.png" width="210" alt="R8 Release Auth Screen" /> | <img src="docs/screenshots/stitch/03_otp_360dp_13x.png" width="210" alt="Email OTP 6-Box Verification" /> | <img src="docs/screenshots/stitch/04_onboarding_360dp_13x.png" width="210" alt="Profile Onboarding Screen" /> |
 
 ### Real-Time `#general` Chat, Unread Pill, Keyboard Avoidance & Navigation Drawer
 
 | Live `#general` Chat (`412 dp`) | Unread Jump Pill (`360 dp · 1.3×`) | Chat + IME Keyboard (`412 dp`) | Channel Drawer (`412 dp`) |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/05_chat_live_412dp.png" width="210" alt="Live #general Chat Timeline" /> | <img src="docs/screenshots/06_chat_unread_360dp_13x.png" width="210" alt="Unread Jump Pill Above Reactions" /> | <img src="docs/screenshots/07_chat_keyboard_412dp.png" width="210" alt="Chat Composer Above IME Keyboard" /> | <img src="docs/screenshots/08_drawer_412dp.png" width="210" alt="Community Rail and Channel Sidebar" /> |
+| <img src="docs/screenshots/stitch/05_chat_live_412dp.png" width="210" alt="Live #general Chat Timeline" /> | <img src="docs/screenshots/stitch/06_chat_unread_360dp_13x.png" width="210" alt="Unread Jump Pill Above Reactions" /> | <img src="docs/screenshots/stitch/07_chat_keyboard_412dp.png" width="210" alt="Chat Composer Above IME Keyboard" /> | <img src="docs/screenshots/stitch/08_drawer_412dp.png" width="210" alt="Community Rail and Channel Sidebar" /> |
 
 ### Discover Communities, Profile / Live WS Diagnostics & Members Drawer
 
 | Discover Communities (`412 dp`) | Profile & Live WS Diagnostics (`412 dp`) | Members & Online Presence (`412 dp`) |
 | :---: | :---: | :---: |
-| <img src="docs/screenshots/09_discover_412dp.png" width="210" alt="Discover Communities Screen" /> | <img src="docs/screenshots/10_profile_diag_412dp.png" width="210" alt="Profile Settings and Connection Diagnostics" /> | <img src="docs/screenshots/11_members_412dp.png" width="210" alt="Members Drawer with Online Presence" /> |
+| <img src="docs/screenshots/stitch/09_discover_412dp.png" width="210" alt="Discover Communities Screen" /> | <img src="docs/screenshots/stitch/10_profile_diag_412dp.png" width="210" alt="Profile Settings and Connection Diagnostics" /> | <img src="docs/screenshots/stitch/11_members_412dp.png" width="210" alt="Members Drawer with Online Presence" /> |
 
 ## SLO scorecard
 
