@@ -24,6 +24,7 @@ func TestValidProfile(t *testing.T) {
 func TestAvatarOwnership(t *testing.T) {
 	for key, want := range map[string]bool{
 		"": true, "avatars/42/a.webp": true, "media/42/sub/a.webp": true,
+		"avatar/42/a.webp": true, "avatar/420/a.webp": false, "avatar/42/../43/a.webp": false,
 		"avatars/420/a.webp": false, "media/4/a.webp": false, "avatars/a.webp": false,
 		"internal/42/a.webp": false, "media/42/../43/a.webp": false, "avatars/42/": false,
 	} {

@@ -41,7 +41,9 @@ func validProfile(q *pb.UpdateProfileRequest, userID int64) bool {
 	}
 	owner := strconv.FormatInt(userID, 10) + "/"
 	return fs.ValidPath(key) && objectKey.MatchString(key) &&
-		(strings.HasPrefix(key, "avatars/"+owner) || strings.HasPrefix(key, "media/"+owner))
+		(strings.HasPrefix(key, "avatar/"+owner) ||
+			strings.HasPrefix(key, "avatars/"+owner) ||
+			strings.HasPrefix(key, "media/"+owner))
 }
 
 func (h Handler) Update(w http.ResponseWriter, r *http.Request) {

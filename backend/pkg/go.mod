@@ -4,7 +4,7 @@ go 1.27
 
 require (
 	aidanwoods.dev/go-paseto v1.6.0
-	github.com/klauspost/compress v1.20.0
+	github.com/klauspost/compress v1.20.4
 	github.com/nats-io/nats.go v1.56.0
 	github.com/valkey-io/valkey-go v1.0.81
 	google.golang.org/protobuf v1.36.11
