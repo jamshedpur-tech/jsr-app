@@ -85,6 +85,7 @@ message CreateReportRequest {
   int64 message_id = 3;
   ReportReason reason = 4;
   string notes = 5;
+  int64 map_pin_id = 6;
 }
 
 message ReportResponse {

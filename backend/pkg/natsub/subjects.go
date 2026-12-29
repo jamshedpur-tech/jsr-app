@@ -14,6 +14,8 @@ const (
 	MediaVerify = "jsr.media.verify"
 	// NotifyPush carries offline push requests for notify-worker.
 	NotifyPush = "jsr.notify.push"
+	// MapDelta carries MapPinDelta ServerFrames for the Jamshedpur map.
+	MapDelta = "jsr.map.jsr.delta"
 )
 
 // Wildcard filters matching every subject of one family. Stream definitions
@@ -24,6 +26,7 @@ const (
 	UserDirectAll    = "jsr.user.*.direct"
 	MediaAll         = "jsr.media.*"
 	NotifyAll        = "jsr.notify.*"
+	MapDeltaAll      = "jsr.map.*.delta"
 )
 
 // ChannelMsg returns the subject for message events in one channel:

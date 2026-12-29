@@ -43,8 +43,8 @@ func StreamConfigs() []jetstream.StreamConfig {
 	return []jetstream.StreamConfig{
 		{
 			Name:        StreamEvents,
-			Description: "Realtime fan-out events: channel messages, community control, user direct",
-			Subjects:    []string{ChannelMsgAll, CommunityCtrlAll, UserDirectAll},
+			Description: "Realtime fan-out events: channel messages, community control, user direct, map deltas",
+			Subjects:    []string{ChannelMsgAll, CommunityCtrlAll, UserDirectAll, MapDeltaAll},
 			Retention:   jetstream.LimitsPolicy,
 			Discard:     jetstream.DiscardOld,
 			MaxAge:      EventsMaxAge,

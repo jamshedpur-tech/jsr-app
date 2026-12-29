@@ -56,6 +56,42 @@ func TestMigrations(t *testing.T) {
 		t.Fatalf("got %d welcomes, want 3 (err %v)", welcomes, err)
 	}
 
+	mapPins := func(stage string) {
+		t.Helper()
+		var pins int
+		err := db.QueryRowContext(ctx, `SELECT count(*) FROM map_pins p
+            JOIN users u ON u.id = p.author_id
+            WHERE p.id BETWEEN 2001 AND 2008 AND u.handle = 'jsr_system'
+              AND p.category = 3 AND p.expires_at IS NULL AND p.starts_at IS NULL
+              AND p.deleted_at IS NULL AND p.removal_reason = 0 AND p.version = 1
+              AND p.created_at = TIMESTAMPTZ '2026-01-01 00:00:00+00'
+              AND p.updated_at = TIMESTAMPTZ '2026-01-01 00:00:00+00'`).Scan(&pins)
+		if err != nil || pins != 8 {
+			t.Fatalf("%s: got %d seeded map pins, want 8 (err %v)", stage, pins, err)
+		}
+		var total int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM map_pins").Scan(&total); err != nil || total != 8 {
+			t.Fatalf("%s: got %d map pins in total, want 8 (err %v)", stage, total, err)
+		}
+	}
+	mapPins("after up")
+	mapSQL, err := FS.ReadFile("00004_map_pins.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mapUp, _, _ := strings.Cut(string(mapSQL), "-- +goose Down")
+	_, mapSeed, ok := strings.Cut(mapUp, "INSERT INTO map_pins")
+	if !ok {
+		t.Fatal("00004 has no map_pins seed")
+	}
+	exec("INSERT INTO map_pins" + mapSeed)
+	mapPins("after re-seed")
+	var platformRole int
+	err = db.QueryRowContext(ctx, "SELECT platform_role FROM users WHERE id = 1").Scan(&platformRole)
+	if err != nil || platformRole != 0 {
+		t.Fatalf("jsr_system platform_role = %d, want 0 (err %v)", platformRole, err)
+	}
+
 	check := func(id int64, want string) {
 		t.Helper()
 		var got string
@@ -89,10 +125,26 @@ func TestMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := provider.DownTo(ctx, 3); err != nil {
+		t.Fatal(err)
+	}
+	var leftovers int
+	err = db.QueryRowContext(ctx, `SELECT
+            (SELECT count(*) FROM information_schema.tables
+              WHERE table_schema = $1 AND table_name IN ('map_pins', 'map_pin_votes')) +
+            (SELECT count(*) FROM information_schema.columns
+              WHERE table_schema = $1 AND ((table_name = 'users' AND column_name = 'platform_role')
+                 OR (table_name = 'reports' AND column_name = 'map_pin_id'))) +
+            (SELECT count(*) FROM pg_indexes WHERE schemaname = $1 AND indexname = 'idx_reports_map_pin')`,
+		schema).Scan(&leftovers)
+	if err != nil || leftovers != 0 {
+		t.Fatalf("00004 down left %d objects behind (err %v)", leftovers, err)
+	}
 	if _, err := provider.DownTo(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := Up(ctx, db); err != nil {
 		t.Fatal(err)
 	}
+	mapPins("after down and up")
 }
