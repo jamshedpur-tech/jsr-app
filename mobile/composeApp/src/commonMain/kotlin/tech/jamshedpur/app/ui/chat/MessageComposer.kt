@@ -3,6 +3,8 @@ package tech.jamshedpur.app.ui.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +61,7 @@ fun MessageComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier
             }
         }
         Row(
-            Modifier.fillMaxWidth().background(SurfaceSlate, CardShape).padding(Xs),
+            Modifier.fillMaxWidth().background(SurfaceSlate, BubbleShape).padding(Xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OledIconButton(JsrIcons.Attach, "Attach image", actions.onAttach, tint = TextSecondary)
@@ -72,18 +74,19 @@ fun MessageComposer(state: ChatUiState, actions: ChatActions, modifier: Modifier
                 maxLines = 5,
                 decorationBox = { input ->
                     Box(contentAlignment = Alignment.CenterStart) {
-                        if (text.isEmpty()) ChatLabel("Message #${state.channelName}", style = MessageBody)
+                        if (text.isEmpty()) ChatLabel("Message #${state.channelName}", color = TextMuted, style = MessageBody)
                         input()
                     }
                 },
             )
             val enabled = slowmode <= 0 && length <= MaxLength && (attachments > 0 || text.isNotBlank())
-            OledIconButton(
-                JsrIcons.Send, "Send message", actions.onSend,
-                Modifier.background(if (enabled) MoltenAmber else SurfaceHover, PillShape),
-                enabled = enabled,
-                tint = CanvasBlack,
-            )
+            IconButton(onClick = actions.onSend, enabled = enabled, modifier = Modifier.size(MinTouchTarget)) {
+                Icon(
+                    JsrIcons.ArrowUp, "Send message",
+                    Modifier.size(40.dp).background(if (enabled) MoltenAmber else SurfaceHover, PillShape).padding(Sm),
+                    tint = if (enabled) CanvasBlack else TextMuted,
+                )
+            }
         }
     }
 }

@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -59,7 +60,6 @@ import tech.jamshedpur.app.ui.theme.SurfaceSlate
 import tech.jamshedpur.app.ui.theme.TextMuted
 import tech.jamshedpur.app.ui.theme.TextPrimary
 import tech.jamshedpur.app.ui.theme.TextSecondary
-import tech.jamshedpur.app.ui.theme.TimestampMono
 import tech.jamshedpur.app.ui.theme.Xl
 import tech.jamshedpur.app.ui.theme.Xs
 
@@ -220,7 +220,7 @@ private fun JoinForm(
                 )
             },
             singleLine = true,
-            textStyle = MessageBody.copy(fontFamily = TimestampMono.fontFamily),
+            textStyle = MessageBody.copy(fontFamily = FontFamily.Monospace),
             keyboardOptions = KeyboardOptions(
                 capitalization = KeyboardCapitalization.Characters,
                 autoCorrectEnabled = false,

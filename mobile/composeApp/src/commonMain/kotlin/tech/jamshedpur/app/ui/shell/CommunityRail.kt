@@ -1,9 +1,5 @@
 package tech.jamshedpur.app.ui.shell
 
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,11 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -41,8 +33,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import tech.jamshedpur.app.ui.theme.CanvasBlack
@@ -50,12 +40,8 @@ import tech.jamshedpur.app.ui.theme.HairlineBorder
 import tech.jamshedpur.app.ui.theme.JsrIcons
 import tech.jamshedpur.app.ui.theme.MessageAuthor
 import tech.jamshedpur.app.ui.theme.MinTouchTarget
-import tech.jamshedpur.app.ui.theme.MoltenAmber
-import tech.jamshedpur.app.ui.theme.OledAvatar
-import tech.jamshedpur.app.ui.theme.RailIconRadius
 import tech.jamshedpur.app.ui.theme.Sm
-import tech.jamshedpur.app.ui.theme.SuccessEmerald
-import tech.jamshedpur.app.ui.theme.SurfaceSlate
+import tech.jamshedpur.app.ui.theme.SurfaceHover
 import tech.jamshedpur.app.ui.theme.TextPrimary
 import tech.jamshedpur.app.ui.theme.Xl
 import tech.jamshedpur.app.ui.theme.Xs
@@ -64,25 +50,11 @@ import tech.jamshedpur.app.ui.theme.Xs
 val RailWidth = 68.dp
 
 private val RailItemSize = MinTouchTarget
-private val PillWidth = 4.dp
-private val PillActiveHeight = 40.dp
-private val PillUnreadHeight = 8.dp
-private val InactiveCorner = 24.dp
+private val TileShape = RoundedCornerShape(12.dp)
+private val TileSize = 44.dp
 private val RailSeparatorWidth = 32.dp
 
-private val pillSpring = spring<Dp>(
-    dampingRatio = Spring.DampingRatioMediumBouncy,
-    stiffness = Spring.StiffnessMediumLow,
-)
-private val cornerSpring = spring<Dp>(
-    dampingRatio = Spring.DampingRatioLowBouncy,
-    stiffness = Spring.StiffnessMedium,
-)
-
-/**
- * Discord-style community rail: scrollable community icons with pinned Discover,
- * Add/Join and Profile actions at the bottom.
- */
+/** Profile access lives in the sidebar footer. Keep the rail API compatible with MainShellScreen. */
 @Composable
 fun CommunityRail(
     communities: List<CommunityUi>,
@@ -149,24 +121,6 @@ fun CommunityRail(
                 description = "Create or join a community",
                 onClick = onAddCommunity,
             )
-            Box(
-                Modifier
-                    .size(RailItemSize)
-                    .clip(CircleShape)
-                    .clickable(
-                        onClickLabel = "Open profile and settings",
-                        role = Role.Button,
-                        onClick = onOpenProfile,
-                    ),
-                contentAlignment = Alignment.Center,
-            ) {
-                OledAvatar(
-                    initials = currentUserInitials,
-                    online = isOnline,
-                    size = RailItemSize,
-                    description = if (isOnline) "Your profile, online" else "Your profile, offline",
-                )
-            }
         }
     }
 }
@@ -177,28 +131,6 @@ private fun RailCommunityItem(
     isSelected: Boolean,
     onClick: () -> Unit,
 ) {
-    val pillHeight = animateDpAsState(
-        targetValue = when {
-            isSelected -> PillActiveHeight
-            community.hasUnread -> PillUnreadHeight
-            else -> 0.dp
-        },
-        animationSpec = pillSpring,
-        label = "RailPillHeight",
-    )
-    val pillColor = animateColorAsState(
-        targetValue = if (isSelected) MoltenAmber else TextPrimary,
-        label = "RailPillColor",
-    )
-    val corner = animateDpAsState(
-        targetValue = if (isSelected) RailIconRadius else InactiveCorner,
-        animationSpec = cornerSpring,
-        label = "RailIconCorner",
-    )
-    val container = animateColorAsState(
-        targetValue = if (isSelected) MoltenAmber else SurfaceSlate,
-        label = "RailIconContainer",
-    )
     val description = buildString {
         append(community.name)
         when {
@@ -207,51 +139,31 @@ private fun RailCommunityItem(
         }
     }
 
-    // Animated values are read only in draw/layer blocks, so springs never recompose the item.
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .drawBehind {
-                val h = pillHeight.value.toPx().coerceAtLeast(0f)
-                if (h > 0f) {
-                    // Start the shape off-edge so only its rounded right half shows.
-                    val w = PillWidth.toPx()
-                    clipRect(left = 0f, top = 0f, right = w, bottom = size.height) {
-                        drawRoundRect(
-                            color = pillColor.value,
-                            topLeft = Offset(-w, (size.height - h) / 2f),
-                            size = Size(w * 2f, h),
-                            cornerRadius = CornerRadius(minOf(w, h / 2f)),
-                        )
-                    }
-                }
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(Modifier.size(RailItemSize)) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        if (isSelected || community.hasUnread) {
             Box(
-                Modifier
-                    .matchParentSize()
-                    .graphicsLayer {
-                        shape = RoundedCornerShape(corner.value.coerceAtLeast(0.dp))
-                        clip = true
-                    }
-                    .drawBehind { drawRect(container.value) }
-                    .clickable(
-                        onClickLabel = "Open community",
-                        role = Role.Tab,
-                        onClick = onClick,
-                    )
+                Modifier.align(Alignment.CenterStart)
+                    .width(3.dp).height(if (isSelected) 32.dp else 8.dp)
+                    .background(TextPrimary, CircleShape),
+            )
+        }
+        Box(Modifier.size(RailItemSize), contentAlignment = Alignment.Center) {
+            Box(
+                Modifier.size(RailItemSize)
+                    .clip(TileShape)
+                    .clickable(onClickLabel = "Open community", role = Role.Tab, onClick = onClick)
                     .semantics {
                         contentDescription = description
                         selected = isSelected
-                    },
+                    }
+                    .padding((RailItemSize - TileSize) / 2)
+                    .background(SurfaceHover, TileShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = community.iconInitials.ifBlank { initialsOf(community.name) }.takeCodePoints(3),
                     modifier = Modifier.padding(horizontal = Xs).clearAndSetSemantics {},
-                    color = if (isSelected) CanvasBlack else TextPrimary,
+                    color = TextPrimary,
                     style = MessageAuthor,
                     autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 16.sp),
                     maxLines = 1,
@@ -281,17 +193,18 @@ private fun RailActionButton(
     Box(
         Modifier
             .size(RailItemSize)
-            .clip(CircleShape)
-            .background(SurfaceSlate)
+            .clip(TileShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description },
+            .semantics { contentDescription = description }
+            .padding((RailItemSize - TileSize) / 2)
+            .background(SurfaceHover, TileShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             modifier = Modifier.size(Xl),
-            tint = SuccessEmerald,
+            tint = TextPrimary,
         )
     }
 }
