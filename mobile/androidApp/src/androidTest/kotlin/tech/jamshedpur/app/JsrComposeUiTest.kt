@@ -28,6 +28,7 @@ import tech.jamshedpur.app.ui.chat.*
 import tech.jamshedpur.app.ui.discover.DiscoverCommunitiesScreen
 import tech.jamshedpur.app.ui.intro.IntroSplashScreen
 import tech.jamshedpur.app.ui.members.MemberDrawerSheet
+import tech.jamshedpur.app.ui.members.MemberProfileDialog
 import tech.jamshedpur.app.ui.moderation.ReportModerationSheet
 import tech.jamshedpur.app.ui.moderation.ReportTarget
 import tech.jamshedpur.app.ui.profile.ConnectionDiagnostics
@@ -46,6 +47,12 @@ import tech.jamshedpur.app.ui.theme.JsrTheme
 class JsrComposeUiTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun assertBelowClose(label: String) {
+        val close = compose.onNodeWithContentDescription("Close").assertIsDisplayed().fetchSemanticsNode()
+        val control = compose.onNodeWithText(label).fetchSemanticsNode()
+        assertTrue(control.boundsInRoot.top >= close.boundsInRoot.bottom)
+    }
+
     private fun render(content: @Composable () -> Unit) {
         compose.setContent { JsrTheme { content() } }
     }
@@ -56,8 +63,10 @@ class JsrComposeUiTest {
         compose.mainClock.autoAdvance = false
         render { IntroSplashScreen(skipImmediately = false) { finishes++ } }
         compose.mainClock.advanceTimeByFrame()
-        val intro = compose.onNodeWithText("Tap to enter")
+        // The intro skips silently: the action is exposed to accessibility, not drawn as a prompt.
+        val intro = compose.onNodeWithContentDescription("Tap to enter")
         intro.assertIsDisplayed()
+        compose.onNodeWithText("Tap to enter").assertDoesNotExist()
         compose.runOnIdle { assertEquals(0, finishes) }
         intro.performTouchInput { click() }
         compose.runOnIdle { assertEquals(1, finishes) }
@@ -70,6 +79,7 @@ class JsrComposeUiTest {
     fun emailToSixDigitOtpToValidatedProfile() {
         var state by mutableStateOf(AuthUiState(retryAfterSeconds = 0))
         var entered: AuthUiState? = null
+        var verifications = 0
         render {
             // Simulate successful server responses only when the screen requests them.
             AuthScreen(state, onAction = { action ->
@@ -77,7 +87,10 @@ class JsrComposeUiTest {
                     is AuthAction.EmailChanged -> state = state.copy(email = action.value)
                     AuthAction.RequestOtp -> state = state.copy(step = AuthStep.OTP_VERIFY)
                     is AuthAction.OtpChanged -> state = state.copy(otp = action.value)
-                    AuthAction.Verify -> state = state.copy(step = AuthStep.ONBOARDING)
+                    AuthAction.Verify -> {
+                        verifications++
+                        state = state.copy(step = AuthStep.ONBOARDING)
+                    }
                     is AuthAction.NameChanged -> state = state.copy(displayName = action.value)
                     is AuthAction.HandleChanged -> state = state.copy(handle = action.value)
                     AuthAction.Enter -> entered = state
@@ -85,28 +98,38 @@ class JsrComposeUiTest {
                 }
             })
         }
-        val request = compose.onNodeWithText("Get Email Code")
+        val request = compose.onNodeWithText("Continue with email")
         request.assertIsNotEnabled()
         compose.onNode(hasSetTextAction()).performTextInput("dev@example.org")
         request.assertIsEnabled().performScrollTo().performClick()
 
+        compose.onNodeWithText("Check your email").assertIsDisplayed()
         compose.onNodeWithText("dev@example.org").assertExists()
         val code = compose.onNodeWithContentDescription("Six-digit email code")
-        val verify = compose.onNodeWithText("Verify & Enter")
+        // Verify sits in the IME-pinned bottom bar, outside any scroll container.
+        val verify = compose.onNodeWithText("Verify")
         code.performTextInput("12x345")
         verify.assertIsNotEnabled()
+        compose.runOnIdle {
+            assertEquals("12345", state.otp)
+            assertEquals(0, verifications)
+        }
+        // The sixth digit submits on its own, exactly once.
         code.performTextInput("6")
-        verify.assertIsEnabled().performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, verifications) }
+        verify.assertDoesNotExist()
 
-        val enter = compose.onNodeWithText("Enter Steel City")
+        compose.onNodeWithText("Create your profile").assertIsDisplayed()
+        val enter = compose.onNodeWithText("Continue")
         enter.assertIsNotEnabled()
-        compose.onNodeWithText("Display Name").performTextInput("Asha Roy")
+        compose.onNodeWithText("Display name").performTextInput("Asha Roy")
         val handle = compose.onNodeWithText("Handle")
         handle.performTextInput("ab")
         enter.assertIsNotEnabled()
         handle.performTextReplacement("@Asha_7")
-        enter.assertIsEnabled().performScrollTo().performClick()
+        enter.assertIsEnabled().performClick()
         compose.runOnIdle {
+            assertEquals(1, verifications)
             assertEquals("123456", entered?.otp)
             assertEquals("Asha Roy", entered?.displayName)
             assertEquals("asha_7", entered?.handle)
@@ -262,48 +285,142 @@ class JsrComposeUiTest {
 
     @Test
     fun discoveryOffersOnlyPublicCommunitiesForJoining() {
-        val visible = Community(id = 8, name = "Steel Makers", is_public = true)
+        val joined = Community(
+            id = 7, slug = "jsr-tech", name = "Jamshedpur Tech", category = "Tech",
+            member_count = 1_200, is_public = true,
+        )
+        val visible = Community(
+            id = 8, slug = "steel-makers", name = "Steel Makers", category = "City",
+            member_count = 410, description = "Weekend meetups across Bistupur", is_public = true,
+        )
         val hidden = Community(id = 9, name = "Private Makers", is_public = false)
-        var request: JoinCommunityRequest? = null
+        val requests = mutableListOf<JoinCommunityRequest>()
         render {
-            DiscoverCommunitiesScreen(listOf(hidden, visible), emptySet(), onJoin = { request = it })
+            FullScreenPanel("Discover", close = {}) {
+                DiscoverCommunitiesScreen(listOf(joined, hidden, visible), setOf(joined.id), onJoin = { requests += it })
+            }
         }
+        compose.onNodeWithText("Discover").assertIsDisplayed()
         compose.onNodeWithText("Private Makers").assertDoesNotExist()
+        // Flat rows: plain "category · members" metadata and a quiet joined marker.
+        compose.onNodeWithText("Tech · 1.2k members").assertIsDisplayed()
+        compose.onNodeWithText("City · 410 members").assertIsDisplayed()
+        compose.onNodeWithText("Joined ✓").assertIsDisplayed()
+        compose.onAllNodesWithText("Join").assertCountEquals(1)
         val results = compose.onNode(hasScrollToIndexAction())
         results.performScrollToNode(hasText("Join"))
+        assertBelowClose("Join")
         compose.onNodeWithText("Join").assertIsEnabled().performClick()
-        compose.runOnIdle { assertEquals(JoinCommunityRequest(community_id = visible.id), request) }
+        compose.runOnIdle { assertEquals(listOf(JoinCommunityRequest(community_id = visible.id)), requests) }
+
+        val tech = compose.onNodeWithText("Tech")
+        tech.performClick()
+        tech.assertIsSelected()
+        compose.onNodeWithText("All").assertIsNotSelected()
+        compose.onNodeWithText("Steel Makers").assertDoesNotExist()
+        compose.onNodeWithText("Jamshedpur Tech").assertIsDisplayed()
+
+        compose.onNodeWithText("Join with an invite code").performClick()
+        val confirm = compose.onNode(hasText("Join") and hasAnyAncestor(isDialog()))
+        confirm.assertIsNotEnabled()
+        compose.onNodeWithText("Invite code").performTextInput(" STEEL42 ")
+        confirm.assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(JoinCommunityRequest(invite_code = "STEEL42"), requests.last()) }
+        compose.onNode(isDialog()).assertDoesNotExist()
     }
 
     @Test
     fun memberDrawerGroupsPresenceAndReportsTheRightMember() {
-        val online = CommunityMember(user_id = 7, display_name = "Asha", handle = "asha", online = true)
-        val offline = CommunityMember(user_id = 8, display_name = "Ravi", handle = "ravi")
+        val online = CommunityMember(
+            user_id = 7, display_name = "Asha", handle = "asha", online = true,
+            verified_badge = 1, role_bits = 1L shl 7,
+        )
+        val offline = CommunityMember(user_id = 8, display_name = "Ravi", handle = "u_8")
+        var viewing by mutableStateOf<CommunityMember?>(null)
         var reported: CommunityMember? = null
         render {
-            MemberDrawerSheet(listOf(offline, online), {}, {}, onReportMember = { reported = it })
+            // Mirrors App.kt: a row opens the member dialog, and Report lives in that dialog.
+            MemberDrawerSheet(listOf(offline, online), {}, onViewMember = { viewing = it }, onReportMember = { reported = it })
+            viewing?.let { member ->
+                MemberProfileDialog(member, onDismissRequest = { viewing = null }, onReport = {
+                    viewing = null
+                    reported = it
+                })
+            }
         }
         compose.onNodeWithText("ONLINE — 1").assertIsDisplayed()
         compose.onNodeWithText("OFFLINE — 1").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Report @asha").performClick()
-        compose.runOnIdle { assertEquals(online, reported) }
+        compose.onNodeWithText("Admin").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Verified").assertIsDisplayed()
+        // No per-row report shields.
+        compose.onAllNodesWithContentDescription("Report", substring = true).assertCountEquals(0)
+
+        // Auto-generated u_<id> handles never reach the UI.
+        compose.onNodeWithText("Ravi").performClick()
+        compose.runOnIdle { assertEquals(offline, viewing) }
+        compose.onNodeWithText("Offline").assertIsDisplayed()
+        compose.onNodeWithText("u_8", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Close").performClick()
+        compose.runOnIdle { assertEquals(null, viewing) }
+
+        compose.onNodeWithText("Asha").performClick()
+        compose.onNodeWithText("@asha · Online").assertIsDisplayed()
+        compose.onNodeWithText("Local · Admin").assertIsDisplayed()
+        compose.onNodeWithText("Report").performClick()
+        compose.runOnIdle {
+            assertEquals(online, reported)
+            assertEquals(null, viewing)
+        }
+        compose.onNodeWithText("Report").assertDoesNotExist()
     }
 
     @Test
     fun profileSavesOnlyChangedFields() {
         var saved: UpdateProfileRequest? = null
+        var muted by mutableStateOf(false)
+        var signedOut = false
         render {
-            ProfileSettingsScreen(
-                profile = UserProfile(id = 7, display_name = "Asha", handle = "asha"),
-                diagnostics = ConnectionDiagnostics(ConnectionState.LIVE, 24, "Synced"),
-                notificationsMuted = false, onSave = { saved = it }, onMuteChange = {}, onSignOut = {},
-            )
+            FullScreenPanel("Settings", close = {}) {
+                ProfileSettingsScreen(
+                    profile = UserProfile(
+                        id = 7, display_name = "Asha", handle = "u_7", email = "asha@example.org", verified_badge = 1,
+                    ),
+                    diagnostics = ConnectionDiagnostics(ConnectionState.LIVE, 24, "Synced"),
+                    notificationsMuted = muted, onSave = { saved = it }, onMuteChange = { muted = it },
+                    onSignOut = { signedOut = true },
+                )
+            }
         }
+        compose.onNodeWithText("Settings").assertIsDisplayed()
+        // The generated u_<id> handle is hidden; the identity line falls back to the email.
+        compose.onNodeWithText("asha@example.org").assertIsDisplayed()
+        compose.onNodeWithText("u_7", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Local").assertIsDisplayed()
+
         val save = compose.onNodeWithText("Save")
+        save.assertDoesNotExist()
+        compose.onNodeWithText("Edit name & handle").performClick()
+        compose.onNodeWithText("u_7", substring = true).assertDoesNotExist()
         save.assertIsNotEnabled()
         compose.onNodeWithText("Display name").performTextReplacement(" Asha Roy ")
         save.assertIsEnabled().performScrollTo().performClick()
         compose.runOnIdle { assertEquals(UpdateProfileRequest(display_name = "Asha Roy"), saved) }
+        save.assertDoesNotExist()
+
+        val mute = compose.onNodeWithText("Mute notifications")
+        mute.performScrollTo().assertIsOff()
+        assertBelowClose("Mute notifications")
+        mute.performClick()
+        compose.runOnIdle { assertTrue(muted) }
+        mute.assertIsOn()
+
+        compose.onNodeWithText("Live · 24 ms").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Sync · Synced").assertDoesNotExist()
+        compose.onNodeWithText("Realtime status").performClick()
+        compose.onNodeWithText("Sync · Synced").performScrollTo().assertIsDisplayed()
+
+        compose.onNodeWithText("Sign out").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(signedOut) }
     }
 
     @Test

@@ -14,7 +14,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.network.ktor3.KtorNetworkFetcherFactory
@@ -29,6 +32,8 @@ import tech.jamshedpur.app.ui.discover.DiscoverCommunitiesScreen
 import tech.jamshedpur.app.ui.intro.IntroSplashScreen
 import tech.jamshedpur.app.ui.media.*
 import tech.jamshedpur.app.ui.members.MemberDrawerSheet
+import tech.jamshedpur.app.ui.members.MemberProfileDialog
+import tech.jamshedpur.app.ui.members.publicHandle
 import tech.jamshedpur.app.ui.moderation.ReportModerationSheet
 import tech.jamshedpur.app.ui.moderation.ReportTarget
 import tech.jamshedpur.app.ui.profile.ProfileSettingsScreen
@@ -135,6 +140,11 @@ private fun Workspace(
     var member by remember { mutableStateOf<CommunityMember?>(null) }
     var image by remember { mutableStateOf<MediaAttachmentUi?>(null) }
     val close = { panel = null }
+    val reportMember: (CommunityMember) -> Unit = {
+        member = null
+        close()
+        report = ReportTarget.User(it.user_id, publicHandle(it.handle) ?: it.display_name)
+    }
 
     LaunchedEffect(workspace.error, auth.errorMessage) {
         (workspace.error ?: auth.errorMessage)?.let { notices.showSnackbar(it) }
@@ -172,28 +182,20 @@ private fun Workspace(
     }
 
     when (panel) {
-        Panel.Discover -> FullScreenPanel(close) { Discover(container.discoverStore, shell) }
-        Panel.Profile -> FullScreenPanel(close) {
+        Panel.Discover -> FullScreenPanel("Discover", close) { Discover(container.discoverStore, shell) }
+        Panel.Profile -> FullScreenPanel("Settings", close) {
             Profile(container.profileStore, auth.currentUser, shell.selectedCommunityId)
         }
         Panel.Members -> MemberDrawerSheet(
             members = remember(workspace.members) { workspace.members.map { it.toCommunityMember() } },
             onDismissRequest = close,
             onViewMember = { member = it },
-            onReportMember = {
-                close()
-                report = ReportTarget.User(it.user_id, "@${it.handle}")
-            },
+            onReportMember = reportMember,
         )
         null -> Unit
     }
     member?.let {
-        AlertDialog(
-            onDismissRequest = { member = null },
-            title = { Text(it.display_name) },
-            text = { Text("@${it.handle} • " + if (it.online) "Online" else "Offline") },
-            confirmButton = { TextButton({ member = null }) { Text("Close") } },
-        )
+        MemberProfileDialog(it, onDismissRequest = { member = null }, onReport = reportMember)
     }
     report?.let { target ->
         ReportModerationSheet(target, onDismissRequest = { report = null }, onSubmit = {
@@ -209,10 +211,19 @@ private fun Workspace(
 }
 
 @Composable
-private fun FullScreenPanel(close: () -> Unit, content: @Composable () -> Unit) {
+fun FullScreenPanel(title: String, close: () -> Unit, content: @Composable () -> Unit) {
     Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(Modifier.fillMaxSize().background(CanvasBlack).safeDrawingPadding()) {
-            OledIconButton(JsrIcons.Close, "Close", close, Modifier.align(Alignment.End))
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = MinTouchTarget).padding(start = Lg),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title, Modifier.weight(1f).semantics { heading() },
+                    style = ScreenTitle, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                OledIconButton(JsrIcons.Close, "Close", close, tint = TextSecondary)
+            }
             content()
         }
     }
@@ -244,7 +255,7 @@ private fun Profile(store: ProfileStore, fallback: UserProfile?, communityId: Lo
         profile = profile,
         diagnostics = state.diagnostics(),
         notificationsMuted = communityId in state.mutedCommunityIds,
-        onSave = { store.updateProfile(it.display_name ?: profile.display_name, it.handle ?: profile.handle, it.avatar_key) },
+        onSave = { store.updateProfile(it.display_name, it.handle, it.avatar_key) },
         onMuteChange = { communityId?.let(store::toggleMuteCommunity) },
         onSignOut = store::logout,
     ) else TextButton(store::logout) { Text("Sign out") }
