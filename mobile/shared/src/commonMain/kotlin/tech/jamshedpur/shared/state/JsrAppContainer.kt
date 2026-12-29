@@ -44,6 +44,7 @@ class JsrAppContainer(
         val chat = ChatStore(repository, localStore, ws, sessionScope, workspace)
         val discover = DiscoverStore(repository, workspace, sessionScope)
         val profile = ProfileStore(repository, authStore, sessionScope)
+        val radar = MapRadarStore(repository, ws, sessionScope, foreground)
     }
 
     val authStore: AuthStore = AuthStore(scope, tokenStorage, storage, deviceId,
@@ -57,6 +58,7 @@ class JsrAppContainer(
     val chatStore get() = active.value.chat
     val discoverStore get() = active.value.discover
     val profileStore get() = active.value.profile
+    val mapRadarStore: MapRadarStore get() = active.value.radar
 
     init {
         lifetime.invokeOnCompletion {

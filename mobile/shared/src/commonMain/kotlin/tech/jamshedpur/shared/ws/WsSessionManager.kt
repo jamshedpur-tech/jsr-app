@@ -49,6 +49,7 @@ class WsSessionManager(
     private var outbound: Channel<ClientFrame>? = null
     private var seq = 0
     private var subscribedChannelIds = emptySet<Long>()
+    private var mapSubscribed = false
     private var lastTyping: Long? = null
     private var retryAt = 0L
 
@@ -116,6 +117,30 @@ class WsSessionManager(
 
     private fun subscription(seq: Int, ids: Set<Long>) =
         ClientFrame(seq, subscribe = SubscribeChannelsRequest(ids.toList()))
+
+    /** Records the desired Radar subscription, including while offline. Reconnects re-send it. */
+    suspend fun subscribeMap() {
+        data.withLock {
+            if (mapSubscribed) return@withLock
+            if (outbound != null) enqueue { mapSubscription(it) }
+            mapSubscribed = true
+        }
+    }
+
+    suspend fun unsubscribeMap() {
+        data.withLock {
+            if (!mapSubscribed) return@withLock
+            mapSubscribed = false
+            if (outbound == null) return@withLock
+            try {
+                enqueue { ClientFrame(it, unsubscribe_map = UnsubscribeMapRequest(MAP_REGION)) }
+            } catch (_: IllegalStateException) {
+                // A full queue means a dying socket. The next session starts unsubscribed.
+            }
+        }
+    }
+
+    private fun mapSubscription(seq: Int) = ClientFrame(seq, subscribe_map = SubscribeMapRequest(MAP_REGION))
 
     /** Returns the correlation sequence once queued. Offline or full queues fail immediately. */
     suspend fun sendMessage(req: SendMessageRequest): Int = data.withLock {
@@ -218,6 +243,7 @@ class WsSessionManager(
         data.withLock {
             outbound = queue
             if (subscribedChannelIds.isNotEmpty()) enqueue { subscription(it, subscribedChannelIds) }
+            if (mapSubscribed) enqueue { mapSubscription(it) }
             transition(WsConnectionState.LIVE)
         }
         launch {
@@ -244,6 +270,8 @@ class WsSessionManager(
         }
     }
 }
+
+private const val MAP_REGION = "jsr"
 
 private fun monotonicClock(): () -> Long {
     val origin = TimeSource.Monotonic.markNow()

@@ -14,15 +14,18 @@ class JsrRepository(
     private val api: JsrApiClient,
     private val ws: WsSessionManager,
     scope: CoroutineScope,
+    wallClockMs: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val session = SupervisorJob(scope.coroutineContext[Job])
     private val sync = DeltaSyncEngine(storage, api, ws, scope + session)
+    private val map = MapPinSync(storage, api, ws, scope + session, wallClockMs)
     private val store = storage.store
 
     val connectionState = ws.state
     val latencyMs = ws.latencyMs
     val typingByChannel = sync.typingByChannel
     val syncErrors = sync.errors
+    val mapSyncErrors = map.errors
 
     fun observeCommunities() = store.observeCommunities()
     fun observeChannels(communityId: Long) = store.observeChannels(communityId)
@@ -30,6 +33,8 @@ class JsrRepository(
         store.observeMessages(channelId, pageSize, offset)
     fun observeMembers(communityId: Long) = store.observeMembers(communityId)
     fun observeReadState(channelId: Long) = store.observeReadState(channelId)
+    fun observeMapPins() = store.observeMapPins()
+    fun observeMapClockSkewMs() = store.observeMapClockSkewMs()
 
     suspend fun requestOtp(email: String) = api.requestOtp(OtpRequest(email))
     suspend fun verifyOtp(email: String, otp: String, deviceId: String) =
@@ -112,5 +117,30 @@ class JsrRepository(
         store.transaction { save(it, Clock.System.now().toEpochMilliseconds()) }
     }
 
-    suspend fun createReport(request: CreateReportRequest) = api.createReport(request)
+    suspend fun createReport(request: CreateReportRequest, mapPinId: Long = 0L) =
+        api.createReport(request, mapPinId)
+
+    suspend fun syncMapPins() = map.sync()
+
+    suspend fun purgeExpiredMapPins() = map.purgeExpired()
+
+    suspend fun createMapPin(
+        category: MapPinCategory,
+        title: String,
+        description: String,
+        lat: Double,
+        lng: Double,
+        linkedChannelId: Long = 0L,
+        linkedCommunityId: Long = 0L,
+        linkedChannelName: String = "",
+        startsAtMs: Long = 0L,
+        endsAtMs: Long = 0L,
+    ) = map.createPin(category, title, description, lat, lng, linkedChannelId, linkedCommunityId,
+        linkedChannelName, startsAtMs, endsAtMs)
+
+    suspend fun retryMapPin(localId: Long) = map.retryPin(localId)
+
+    suspend fun voteMapPin(localId: Long, value: Int) = map.vote(localId, value)
+
+    suspend fun deleteMapPin(localId: Long) = map.deletePin(localId)
 }

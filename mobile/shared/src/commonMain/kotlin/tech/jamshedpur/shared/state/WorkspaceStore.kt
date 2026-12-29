@@ -91,6 +91,17 @@ class WorkspaceStore internal constructor(
         selection.value = Selection(channel.community_id, id)
     }
 
+    /** Deep link into any joined community's channel, e.g. from a Radar Event pin. */
+    fun openChannel(communityId: Long, channelId: Long) {
+        val current = state.value
+        if (current.selectedCommunityId == communityId && current.selectedChannelId == channelId &&
+            ws.state.value == WsConnectionState.LIVE
+        ) {
+            action { subscribeAndRead(channelId) }
+        }
+        selection.value = Selection(communityId, channelId)
+    }
+
     private fun action(block: suspend () -> Unit) {
         error.value = null
         scope.launch { attempt({ error.value = it }, block) }

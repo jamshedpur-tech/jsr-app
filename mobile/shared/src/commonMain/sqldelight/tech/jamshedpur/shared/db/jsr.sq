@@ -91,7 +91,49 @@ CREATE TABLE pending_upload (
     created_at_ms INTEGER NOT NULL
 );
 
+-- Radar pins. lat_e6/lng_e6 hold round(degrees * 1e6) so coordinates never drift through REAL.
+-- permanent = 1 rows (TOLL_INFRA) always carry expires_at_ms = 0 and never expire locally.
+-- status: PENDING | SENT | FAILED | DELETING | REMOVED (version-guarded tombstone until purged).
+CREATE TABLE map_pin (
+    local_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    server_id INTEGER UNIQUE,
+    client_nonce TEXT NOT NULL UNIQUE,
+    category INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    lat_e6 INTEGER NOT NULL,
+    lng_e6 INTEGER NOT NULL,
+    author_id INTEGER NOT NULL,
+    author_handle TEXT NOT NULL DEFAULT '',
+    author_display_name TEXT NOT NULL DEFAULT '',
+    author_avatar_key TEXT,
+    author_verified_badge INTEGER NOT NULL DEFAULT 0,
+    linked_channel_id INTEGER,
+    linked_community_id INTEGER,
+    linked_channel_name TEXT,
+    starts_at_ms INTEGER NOT NULL DEFAULT 0,
+    expires_at_ms INTEGER NOT NULL DEFAULT 0,
+    permanent INTEGER NOT NULL DEFAULT 0,
+    confirm_count INTEGER NOT NULL DEFAULT 0,
+    clear_count INTEGER NOT NULL DEFAULT 0,
+    my_vote INTEGER NOT NULL DEFAULT 0,
+    pending_vote INTEGER,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'SENT'
+);
+
+CREATE INDEX idx_map_pin_expiry ON map_pin(permanent, expires_at_ms);
+
+CREATE TABLE sync_meta (
+    meta_key TEXT NOT NULL PRIMARY KEY,
+    meta_value INTEGER NOT NULL
+);
+
 clearAll {
+    DELETE FROM map_pin;
+    DELETE FROM sync_meta;
     DELETE FROM pending_upload;
     DELETE FROM read_state;
     DELETE FROM member;
@@ -240,4 +282,127 @@ advanceSyncCursor {
     INSERT OR IGNORE INTO read_state(channel_id) VALUES (:channelId);
     UPDATE read_state SET last_synced_id = :cursor
     WHERE channel_id = :channelId AND last_synced_id < :cursor;
+}
+
+-- Radar. Visible rows only; MapRadarStore hides expired non-permanent pins on its own timer.
+selectMapPins:
+SELECT * FROM map_pin WHERE status IN ('PENDING', 'SENT', 'FAILED')
+ORDER BY created_at_ms, local_id;
+
+selectMapPin:
+SELECT * FROM map_pin WHERE local_id = :localId;
+
+selectMapPinByNonce:
+SELECT * FROM map_pin WHERE client_nonce = :clientNonce;
+
+-- Server rows a full snapshot may drop. Rows touched after the snapshot was cut are kept.
+selectSnapshotCandidates:
+SELECT * FROM map_pin WHERE server_id IS NOT NULL AND updated_at_ms <= :before;
+
+insertOptimisticPin:
+INSERT OR IGNORE INTO map_pin (
+    client_nonce, category, title, description, lat_e6, lng_e6, author_id, author_handle,
+    author_display_name, author_avatar_key, author_verified_badge, linked_channel_id,
+    linked_community_id, linked_channel_name, starts_at_ms, expires_at_ms, permanent,
+    created_at_ms, status
+) VALUES (:clientNonce, :category, :title, :description, :latE6, :lngE6, :authorId, :authorHandle,
+    :authorDisplayName, :authorAvatarKey, :authorVerifiedBadge, :linkedChannelId,
+    :linkedCommunityId, :linkedChannelName, :startsAtMs, :expiresAtMs, :permanent,
+    :createdAtMs, 'PENDING');
+
+-- Keep the optimistic local_id. If a live frame already inserted the server row, drop the duplicate.
+confirmOptimisticPin {
+    DELETE FROM map_pin
+    WHERE client_nonce = :clientNonce AND server_id IS NULL
+      AND EXISTS (SELECT 1 FROM map_pin WHERE server_id = :serverId);
+    UPDATE map_pin SET server_id = :serverId, status = 'SENT'
+    WHERE client_nonce = :clientNonce AND server_id IS NULL;
+}
+
+-- UPDATE + conditional INSERT: no ON CONFLICT DO UPDATE on pre-3.24 Android SQLite (minSdk 24).
+-- my_vote is untouched here; viewer-specific HTTP responses follow up with setServerVote.
+-- An equal version never resurrects a tombstone.
+upsertServerPin {
+    UPDATE map_pin SET category = :category, title = :title, description = :description,
+        lat_e6 = :latE6, lng_e6 = :lngE6, author_id = :authorId, author_handle = :authorHandle,
+        author_display_name = :authorDisplayName, author_avatar_key = :authorAvatarKey,
+        author_verified_badge = :authorVerifiedBadge, linked_channel_id = :linkedChannelId,
+        linked_community_id = :linkedCommunityId, linked_channel_name = :linkedChannelName,
+        starts_at_ms = :startsAtMs, expires_at_ms = :expiresAtMs, permanent = :permanent,
+        confirm_count = :confirmCount, clear_count = :clearCount, created_at_ms = :createdAtMs,
+        updated_at_ms = :updatedAtMs, version = :version,
+        status = CASE status WHEN 'DELETING' THEN 'DELETING' ELSE 'SENT' END
+    WHERE server_id = :serverId
+      AND (version < :version OR (version = :version AND status != 'REMOVED'));
+    INSERT INTO map_pin (
+        server_id, client_nonce, category, title, description, lat_e6, lng_e6, author_id,
+        author_handle, author_display_name, author_avatar_key, author_verified_badge,
+        linked_channel_id, linked_community_id, linked_channel_name, starts_at_ms, expires_at_ms,
+        permanent, confirm_count, clear_count, created_at_ms, updated_at_ms, version
+    )
+    SELECT :serverId, 'server-' || :serverId, :category, :title, :description, :latE6, :lngE6,
+        :authorId, :authorHandle, :authorDisplayName, :authorAvatarKey, :authorVerifiedBadge,
+        :linkedChannelId, :linkedCommunityId, :linkedChannelName, :startsAtMs, :expiresAtMs,
+        :permanent, :confirmCount, :clearCount, :createdAtMs, :updatedAtMs, :version
+    WHERE NOT EXISTS (SELECT 1 FROM map_pin WHERE server_id = :serverId);
+}
+
+setServerVote:
+UPDATE map_pin SET my_vote = :myVote
+WHERE server_id = :serverId AND version <= :version AND status != 'REMOVED';
+
+removeServerPin:
+UPDATE map_pin SET status = 'REMOVED', version = :version, updated_at_ms = :removedAtMs,
+    pending_vote = NULL
+WHERE server_id = :serverId AND version <= :version;
+
+setPendingVote:
+UPDATE map_pin SET pending_vote = :vote WHERE local_id = :localId;
+
+-- Compare-and-clear, so a second tap during the round trip survives the first reply.
+settleVote:
+UPDATE map_pin SET pending_vote = NULL WHERE local_id = :localId AND pending_vote = :sent;
+
+markPinFailed:
+UPDATE map_pin SET status = 'FAILED' WHERE client_nonce = :clientNonce AND status = 'PENDING';
+
+retryFailedPin:
+UPDATE map_pin SET status = 'PENDING' WHERE client_nonce = :clientNonce AND status = 'FAILED';
+
+selectPendingPins:
+SELECT * FROM map_pin WHERE status = 'PENDING' ORDER BY local_id;
+
+beginDeletePin:
+UPDATE map_pin SET status = 'DELETING' WHERE local_id = :localId AND status = 'SENT';
+
+cancelDeletePin:
+UPDATE map_pin SET status = 'SENT' WHERE local_id = :localId AND status = 'DELETING';
+
+finishDeletePin:
+UPDATE map_pin SET status = 'REMOVED', updated_at_ms = :removedAtMs, pending_vote = NULL
+WHERE local_id = :localId AND status = 'DELETING';
+
+-- Unpublished pins (PENDING or FAILED) have nothing on the server to delete.
+discardLocalPin:
+DELETE FROM map_pin WHERE local_id = :localId AND server_id IS NULL;
+
+deleteMapPinRow:
+DELETE FROM map_pin WHERE local_id = :localId;
+
+-- Permanent pins and pins without an expiry are never purged. Unpublished pins are kept for retry.
+purgeExpiredPins:
+DELETE FROM map_pin
+WHERE (permanent = 0 AND expires_at_ms > 0 AND expires_at_ms < :before AND server_id IS NOT NULL)
+   OR (status = 'REMOVED' AND updated_at_ms < :before);
+
+selectSyncMeta:
+SELECT meta_value FROM sync_meta WHERE meta_key = :key;
+
+putSyncMeta:
+INSERT OR REPLACE INTO sync_meta (meta_key, meta_value) VALUES (:key, :value);
+
+-- Monotonic cursor: never moves backwards.
+advanceSyncMeta {
+    INSERT OR IGNORE INTO sync_meta (meta_key, meta_value) VALUES (:key, :value);
+    UPDATE sync_meta SET meta_value = :value WHERE meta_key = :key AND meta_value < :value;
 }
