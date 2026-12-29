@@ -15,3 +15,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "jamshedpur"
 include(":shared", ":composeApp", ":androidApp", ":baselineprofile", ":benchmark", ":voiceFeature")
+include(":mapEngine")

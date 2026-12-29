@@ -1,0 +1,76 @@
+# Publishes the Steel City OLED raster tile set to Cloudflare R2 (R3).
+#
+# Manual only. Renders Jamshedpur from a Protomaps planet build with tileserver-gl and uploads
+# s3://<bucket>/<version>/{z}/{x}/{y}.webp with a one-year immutable Cache-Control, plus a
+# short-TTL manifest.json. A version that already exists is never overwritten.
+#
+# Secrets (environment "tiles"):
+#   R2_ENDPOINT              https://<account-id>.r2.cloudflarestorage.com
+#   R2_TILES_ACCESS_KEY_ID   R2 API token scoped to Object Read & Write on the tiles bucket only
+#   R2_TILES_SECRET_ACCESS_KEY
+# Variable (optional): R2_TILES_BUCKET (default jsr-tiles)
+
+name: tiles
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Tile set version prefix, e.g. v1 (immutable once published)"
+        required: true
+        type: string
+      max_zoom:
+        description: "Highest zoom to render (z16 = 4,499 tiles, z17 = 17,446)"
+        required: true
+        type: choice
+        options: ["15", "16", "17"]
+        default: "16"
+      protomaps_build:
+        description: "Protomaps build date YYYYMMDD (empty = latest)"
+        required: false
+        type: string
+        default: ""
+      dry_run:
+        description: "Render only, skip the upload"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tiles
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: render & publish tiles
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    environment: tiles
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Render and upload
+        env:
+          TILE_VERSION: ${{ inputs.version }}
+          MAX_ZOOM: ${{ inputs.max_zoom }}
+          PROTOMAPS_BUILD: ${{ inputs.protomaps_build }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          R2_BUCKET: ${{ vars.R2_TILES_BUCKET || 'jsr-tiles' }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_TILES_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_TILES_SECRET_ACCESS_KEY }}
+          RENDER_JOBS: "8"
+        run: |
+          set -euo pipefail
+          infra/tiles/build_and_upload.sh 2>&1 | tee build.log
+          {
+            echo "### Tiles ${TILE_VERSION}"
+            echo
+            grep '^==>' build.log | sed 's/^==> /- /'
+          } >> "$GITHUB_STEP_SUMMARY"
