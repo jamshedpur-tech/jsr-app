@@ -540,6 +540,11 @@ func wsSubscribe(t *testing.T, s *stack, ip, token string, channel int64) pb.Err
 	t.Helper()
 	conn := wsDial(t, s.gatewayWS, ip)
 	defer conn.CloseNow()
+	return subscribeChannel(t, conn, token, channel)
+}
+
+func subscribeChannel(t *testing.T, conn *websocket.Conn, token string, channel int64) pb.ErrorCode {
+	t.Helper()
 	f, code := wsSendAndRead(t, conn, &pb.ClientFrame{Seq: 1, Payload: &pb.ClientFrame_Auth{Auth: &pb.AuthRequest{AccessToken: token}}})
 	if f.GetAuthOk() == nil {
 		t.Fatalf("gateway-ws auth failed: frame %v close %d", f, code)
@@ -604,11 +609,22 @@ func TestShadowbanIsolation(t *testing.T) {
 	}
 	defer pushSub.Unsubscribe()
 
-	// Control: a normal message travels outbox -> relay -> NATS.
+	conn := wsDial(t, s.gatewayWS, ip)
+	defer conn.CloseNow()
+	if code := subscribeChannel(t, conn, witness.token, g); code != pb.ErrorCode_ERROR_CODE_UNSPECIFIED {
+		t.Fatalf("witness subscribe: %v", code)
+	}
+
+	// Control: a normal message travels outbox -> relay -> NATS -> gateway-ws.
 	x := new(pb.Message)
 	owner.expect(http.StatusCreated, "POST", "/v1/messages", sendReq(g, "owner control"), x)
 	if got := nextCreated(t, chanSub); got != x.Id {
 		t.Fatalf("control broadcast carried message %d, want %d", got, x.Id)
+	}
+
+	frame, closeCode := wsRead(t, conn)
+	if frame.GetMessageCreated().GetMessage().GetId() != x.Id {
+		t.Fatalf("expected owner control on witness socket, got %v (close %d)", frame, closeCode)
 	}
 
 	if _, err := s.devDB.Exec(ctx, "UPDATE users SET is_shadowbanned=TRUE WHERE id=$1", bannedID); err != nil {
@@ -634,6 +650,59 @@ func TestShadowbanIsolation(t *testing.T) {
 	banned.expect(http.StatusOK, "PATCH", fmt.Sprintf("/v1/messages/%d", y.Id), &pb.EditMessageRequest{ChannelId: g, Body: "edited spam", Mentions: []int64{ownerID}}, nil)
 	banned.expect(http.StatusOK, "PUT", fmt.Sprintf("/v1/messages/%d/reactions", y.Id), &pb.ToggleReactionRequest{ChannelId: g, Emoji: "👍"}, nil)
 	banned.expect(http.StatusOK, "PUT", fmt.Sprintf("/v1/messages/%d/reactions", x.Id), &pb.ToggleReactionRequest{ChannelId: g, Emoji: "🔥"}, nil)
+	historyPath := fmt.Sprintf("/v1/channels/%d/history", g)
+	checkWitness := func(t *testing.T, messages []*pb.Message) {
+		t.Helper()
+		foundControl := false
+		for _, m := range messages {
+			if m.Id == y.Id || m.AuthorId == bannedID {
+				t.Errorf("witness sees shadowbanned message %d (deleted=%v)", m.Id, m.Deleted)
+			}
+			if m.Id == x.Id {
+				foundControl = true
+				if slices.ContainsFunc(m.Reactions, func(r *pb.ReactionCount) bool { return r.Emoji == "🔥" }) {
+					t.Errorf("witness sees shadowbanned reaction on %d", x.Id)
+				}
+			}
+		}
+		if !foundControl {
+			t.Error("witness did not receive owner control")
+		}
+	}
+
+	t.Run("history before deletion", func(t *testing.T) {
+		own := new(pb.HistoryResponse)
+		banned.expect(http.StatusOK, "GET", historyPath, nil, own)
+		if !slices.ContainsFunc(own.Messages, func(m *pb.Message) bool {
+			return m.Id == y.Id && !m.Deleted && m.Body == "edited spam"
+		}) {
+			t.Error("author cannot see the live edited message")
+		}
+		hist := new(pb.HistoryResponse)
+		witness.expect(http.StatusOK, "GET", historyPath, nil, hist)
+		checkWitness(t, hist.Messages)
+	})
+
+	t.Run("sync before deletion", func(t *testing.T) {
+		delta := new(pb.SyncResponse)
+		witness.expect(http.StatusOK, "POST", "/v1/sync", &pb.SyncRequest{
+			Cursors: []*pb.SyncChannelCursor{{ChannelId: g}},
+		}, delta)
+		if len(delta.Channels) != 1 || delta.Channels[0].ChannelId != g {
+			t.Fatalf("expected one sync page for channel %d", g)
+		}
+		checkWitness(t, delta.Channels[0].Messages)
+	})
+
+	t.Run("websocket before deletion", func(t *testing.T) {
+		// A pong confirms the socket is still live. The outbox and ordered
+		// NATS checks below also catch events still waiting for the relay.
+		f, code := wsSendAndRead(t, conn, &pb.ClientFrame{Seq: 4, Payload: &pb.ClientFrame_Ping{Ping: &pb.PingFrame{ClientTimeMs: 2}}})
+		if f.GetPong() == nil {
+			t.Fatalf("expected pong on witness socket, got %v (close %d)", f, code)
+		}
+	})
+
 	banned.expect(http.StatusNoContent, "DELETE", fmt.Sprintf("/v1/messages/%d?channel_id=%d", y.Id, g), nil, nil)
 
 	t.Run("database writes succeed", func(t *testing.T) {
@@ -673,19 +742,12 @@ func TestShadowbanIsolation(t *testing.T) {
 		}
 	})
 
-	t.Run("other members cannot see the activity", func(t *testing.T) {
+	t.Run("history after deletion", func(t *testing.T) {
 		hist := new(pb.HistoryResponse)
-		witness.expect(http.StatusOK, "GET", fmt.Sprintf("/v1/channels/%d/history", g), nil, hist)
-		for _, m := range hist.Messages {
-			if m.AuthorId == bannedID {
-				t.Fatalf("witness sees shadowbanned message %d", m.Id)
-			}
-			if m.Id == x.Id && slices.ContainsFunc(m.Reactions, func(r *pb.ReactionCount) bool { return r.Emoji == "🔥" }) {
-				t.Fatalf("witness sees shadowbanned reaction on %d", x.Id)
-			}
-		}
+		witness.expect(http.StatusOK, "GET", historyPath, nil, hist)
+		checkWitness(t, hist.Messages)
 		own := new(pb.HistoryResponse)
-		banned.expect(http.StatusOK, "GET", fmt.Sprintf("/v1/channels/%d/history", g), nil, own)
+		banned.expect(http.StatusOK, "GET", historyPath, nil, own)
 		if !slices.ContainsFunc(own.Messages, func(m *pb.Message) bool { return m.Id == y.Id }) {
 			t.Fatal("shadowbanned author does not see their own message")
 		}
@@ -812,9 +874,9 @@ func TestMediaMIMESpoofingAndAvatarHijack(t *testing.T) {
 			{"HEIC as image/avif", "image/avif", "chat", payloadHEIC, false},
 			{"WebP as image/avif", "image/avif", "chat", payloadWebP, false},
 			{"HTML as avatar image/webp", "image/webp", "avatar", payloadHTML, false},
-			{"genuine WebP", "image/webp", "chat", payloadWebP, true},
-			{"genuine AVIF", "image/avif", "chat", payloadAVIF, true},
-			{"genuine avatar WebP", "image/webp", "avatar", payloadWebP, true},
+			{"WebP header fixture", "image/webp", "chat", payloadWebP, true},
+			{"AVIF header fixture", "image/avif", "chat", payloadAVIF, true},
+			{"avatar WebP header fixture", "image/webp", "avatar", payloadWebP, true},
 		}
 		keys := make([]string, len(cases))
 		for i, c := range cases {
@@ -826,7 +888,7 @@ func TestMediaMIMESpoofingAndAvatarHijack(t *testing.T) {
 				stored, deleted := s.s3.state(keys[i])
 				switch {
 				case c.accept && (!verified || !stored || deleted):
-					t.Fatalf("genuine upload rejected: verified %v stored %v deleted %v", verified, stored, deleted)
+					t.Fatalf("header fixture rejected: verified %v stored %v deleted %v", verified, stored, deleted)
 				case !c.accept && (verified || stored || !deleted):
 					t.Fatalf("spoofed upload survived: verified %v stored %v deleted %v", verified, stored, deleted)
 				}

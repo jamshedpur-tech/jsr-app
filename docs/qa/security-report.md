@@ -2,8 +2,8 @@
 
 - **Suite:** `backend/tests/security/` (build tag `security`)
 - **Code under test:** `main` @ `9a77be8`
-- **Run date:** 2026-12-29, Go 1.27.5 linux/arm64, `govulncheck@v1.11.0` (vuln DB updated 2026-12-16)
-- **Result:** 7/7 tests and 89/89 subtests pass under `-race`, with no data race reported by the race-built services. `govulncheck` reports one **reachable** advisory (GO-2026-6865, `klauspost/compress v1.20.0`) in `pkg`, `gateway-ws` and `media-worker`. See [Findings](#findings).
+- **Run date:** 2026-12-29, Go 1.27.1 linux/amd64 for the regression run. Original scan environment: Go 1.27.5 linux/arm64, `govulncheck@v1.11.0` (vuln DB updated 2026-12-16)
+- **Result:** 6/7 tests and 91/92 subtests passed under `-race` with no skips or race reports. Both runs exposed a shadowban leak in delta sync (F8). `govulncheck` reports one **reachable** advisory (GO-2026-6865, `klauspost/compress v1.20.0`) in `pkg`, `gateway-ws` and `media-worker`. See [Findings](#findings).
 
 ## How the suite works
 
@@ -18,33 +18,33 @@ The suite attacks the real binaries rather than handler units. `TestMain` builds
 
 Each test sends from its own `127.0.0.x` source address because core-api keys its rate limits on client IP. Side effects are checked directly in PostgreSQL, NATS and Valkey. Every negative check has a positive control that makes the same request with valid credentials or the right role, so each rejection is attributable to the single mutation under test.
 
-Local infrastructure for this run (outside the repo, all removed afterwards): PostgreSQL 18.7, NATS Server 2.15.4 with JetStream, and Valkey 8.1.12.
+Local infrastructure for this run (outside the repo, all removed afterwards): PostgreSQL 18.7, NATS Server 2.15.4 with JetStream, and Valkey 9.2.2.
 
 ## Commands and exact results
 
 ```text
 $ cd backend/tests/security
-$ GOWORK=off go mod tidy                      # ok
 $ GOWORK=off go vet -tags=security ./...      # ok, no output
 $ JSR_SECURITY_DATABASE_URL=postgres://postgres@127.0.0.1:55432/postgres?sslmode=disable \
   JSR_SECURITY_NATS_URL=nats://127.0.0.1:54222 JSR_SECURITY_VALKEY_ADDR=127.0.0.1:56379 \
   JSR_SECURITY_REQUIRE_STACK=1 \
   GOWORK=off go test -tags=security -race -v ./...
-PASS
-ok  	github.com/jamshedpur-tech/jsr-app/backend/tests/security	10.016s
+--- FAIL: TestShadowbanIsolation (0.84s)
+    --- FAIL: TestShadowbanIsolation/sync_before_deletion (0.01s)
+FAIL	github.com/jamshedpur-tech/jsr-app/backend/tests/security	7.874s
 ```
 
-The run with a cold build cache, which compiles the three race-enabled service binaries, took 67 s. That first run failed 2 subtests because of a bug in the suite itself: the `CreateChannelRequest` probes omitted `kind`, so core-api answered 400 at validation before reaching authorization. After the fix both probes reach the RBAC check and get 403, and the full run above is green. Without the `JSR_SECURITY_*` variables, only the in-process checks run: `ok ... 1.079s`.
+The original 89 subtests passed before the suite added the three pre-deletion checks. The table shows the repeat run with those checks enabled.
 
 | Test | Result | Subtests |
 |---|---|---|
-| `TestPASETOTamperingAndForgery` | PASS (0.26s) | 39 |
-| `TestRefreshTokenReplayRevokesFamily` | PASS (0.04s) | 0 |
-| `TestOTPBruteForceAndProdLeakGuard` | PASS (0.31s) | 4 |
-| `TestCrossCommunityIDORAndRBAC` | PASS (0.16s) | 18 |
-| `TestShadowbanIsolation` | PASS (0.78s) | 4 |
-| `TestMediaMIMESpoofingAndAvatarHijack` | PASS (0.17s) | 20 |
-| `TestRateLimiting` | PASS (0.14s) | 4 |
+| `TestPASETOTamperingAndForgery` | PASS (0.19s) | 39 |
+| `TestRefreshTokenReplayRevokesFamily` | PASS (0.05s) | 0 |
+| `TestOTPBruteForceAndProdLeakGuard` | PASS (0.13s) | 4 |
+| `TestCrossCommunityIDORAndRBAC` | PASS (0.20s) | 18 |
+| `TestShadowbanIsolation` | FAIL (0.84s) | 7 |
+| `TestMediaMIMESpoofingAndAvatarHijack` | PASS (0.13s) | 20 |
+| `TestRateLimiting` | PASS (0.10s) | 4 |
 
 ### 1. PASETO tampering and forgery
 
@@ -107,7 +107,9 @@ First, an owner control message arrives on NATS `jsr.chan.<id>.msg`. Then the us
 
 - **DB writes succeed:** the message row is stored with the edited body, `edited_at` and `deleted_at`. 2 `message_reactions` rows exist.
 - **Zero broadcasts:** there are 0 new `event_outbox` rows. `channels.last_message_id` and the owner's `mention_count` are unchanged.
-- **Invisible to others:** the witness's history contains neither the message nor the reaction. The author's own history still shows the message.
+- **Before deletion:** the author sees the live edited body in history. The witness receives the owner control over WebSocket and in history. History hides the message and the 🔥 reaction on the control. The next WebSocket frame is the expected pong.
+- **Delta sync failed:** before deletion, the same witness receives the live message (`deleted=false`) and the 🔥 reaction on the owner control from `POST /v1/sync` (F8).
+- **After deletion:** the witness still sees only the owner control in history, without the reaction. The author's history retains the deleted message ID.
 - **NATS:** the relay publishes in outbox-ID order. The first frame after the ban is the witness's later control message, with no extra frame within 500 ms and no `jsr.notify.push` for the channel.
 
 ### 6. R2 MIME spoofing and avatar hijack
@@ -120,7 +122,7 @@ End to end through the presigned PUT and a `jsr.media.verify` job, media-worker'
 - HTML, ELF, PNG, HEIC and WebP declared as `image/avif`
 - HTML declared as an avatar `image/webp`
 
-The controls were genuine WebP, genuine AVIF and a genuine avatar WebP. Each was marked `verified=true` and kept.
+The WebP, AVIF and avatar WebP controls are minimal valid binary header fixtures with zero padding. They test signature recognition only. Image decoding was not tested. Each was marked `verified=true` and kept.
 
 `PATCH /v1/users/me` returned **400** for each of these `avatar_key` values:
 
@@ -168,6 +170,7 @@ GO-2026-6865 is "Panic on two-block frames". The zstd path is reachable from res
 | F5 | Info | Revoking a refresh family does not invalidate already-issued access tokens. Those stay valid until their 15-minute expiry, and gateway-ws closes sockets at expiry with 1008 `token_expired`. | Accept, or publish a `jsr.user.<id>.direct` session-revocation event on theft detection. |
 | F6 | Info | The magic check validates file signatures only. A real RIFF/WEBP or `ftyp avif` header followed by HTML passes, as `media-worker/README.md` documents. | Serve media from an isolated origin with `X-Content-Type-Options: nosniff` and the stored `Content-Type`. |
 | F7 | Info (functional) | New accounts auto-join `jamshedpur-tech` with the column default `role_bits = 1` (read only), so they cannot post there. | Insert `rbac.RoleMember` in `auth.Handler.account`. |
+| F8 | High | Delta sync exposes a shadowbanned member's live message and reaction to an ordinary channel member. | Apply viewer-aware shadowban filtering in core-api's `pageMessages` before pagination and in `addReactions` before aggregation. Preserve the author's own view. |
 
 ## Notes
 
