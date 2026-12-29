@@ -9,7 +9,7 @@ A city-scale, Discord-style social platform for Jamshedpur. The Android client i
 
 ## SLO scorecard
 
-Every number below was measured and is copied exactly from its source report.
+Every number below was measured and is copied exactly from its source. The Android startup, UI test and visual audit rows come from the Wave 6 live Android 14 run, which has no report file in `docs/qa/` yet.
 
 | Gate | Budget | Measured | Source |
 |---|---:|---:|---|
@@ -20,14 +20,18 @@ Every number below was measured and is copied exactly from its source report.
 | Chaos drills (broker pause, Valkey restart, reconnect, backpressure + drain) | all pass | **4/4 PASS** | [chaos report](docs/qa/chaos-report.md) |
 | Security suite under `-race` | all pass | **7/7 attack vectors, 92/92 subtests PASS** | [security report](docs/qa/security-report.md) |
 | Encrypted backup → R2-compatible store → restore | exact parity | **5/5 tables, 28/28 rows identical by count and SHA-256** | [backup report](docs/qa/backup-restore-report.md) |
-| Android `arm64-v8a` release APK (R8 Full Mode) | n/a | **2,607,370 bytes (2.6 MB)** | [PR #32 release verification](https://github.com/jamshedpur-tech/jsr-app/pull/32) |
+| Android `arm64-v8a` release APK (R8 Full Mode), after PR #38 | n/a | **2,656,522 bytes (2.66 MB)** | Wave 6 live Android 14 run on [PR #38](https://github.com/jamshedpur-tech/jsr-app/pull/38) |
 | Android release AAB (all ABIs + `voiceFeature`) | < 10 MB | **6,505,330 bytes (6.5 MB)** | [PR #32 release verification](https://github.com/jamshedpur-tech/jsr-app/pull/32) |
+| Cold start TTID, R8 release build | < 450 ms | **372 ms** | Wave 6 live Android 14 run |
+| Warm start, R8 release build | n/a | **40 ms** | Wave 6 live Android 14 run |
+| Compose UI instrumentation tests (`JsrComposeUiTest`) | all pass | **11/11 PASS, 0 fatal errors** | Wave 6 live Android 14 run |
+| Visual overflow audit (Codex `gpt-6.3-astra`), 18 live screenshots at 360 dp / 412 dp × 1.0× / 1.3× font | 0 critical or major | **0 critical/major remaining** (1 major overlap found and fixed in [PR #39](https://github.com/jamshedpur-tech/jsr-app/pull/39)) | Wave 6 live Android 14 run |
 
 **Measurement conditions.** The load, chaos, security and backup runs used Linux x86-64 hosts on 2026-12-29 and have not yet been repeated on the OCI ARM64 target. The load run used loopback networking with no TLS, Caddy or WAN latency. The chaos and backup drills ran on local Docker stacks without Caddy. The security suite ran its production-mode `core-api` against an in-process Resend fake behind a local TLS proxy with a private CA.
 
 The load report contains two separate scenarios, and neither establishes a user ceiling. The idle test held 5,000 sockets that all used one user identity (user 1). The latency test timed 63 receivers, plus one k6 observer that counted events without timing them. The gateway RSS figure was measured with `GOMEMLIMIT=195MiB`. With the `320MiB` value in `infra/docker-compose.yml` the same test measured 280,920 kB and failed the gate, so [the deployment runbook](docs/DEPLOYMENT.md#6-host-override-file) applies the tested value.
 
-**Not yet measured.** Cold start TTID (< 450 ms) and chat scroll jank over 1,000 messages (< 1% slow frames) have Macrobenchmark harnesses in `mobile/benchmark` (`StartupBenchmark`, `ChatScrollBenchmark`) and a Baseline Profile generator in `mobile/baselineprofile`, but no device run has been recorded. Optimistic send to render (< 16 ms) has **no benchmark yet**. `DeltaSyncAndOptimisticTest` checks the behavior of the optimistic queue on the JVM but does not time rendering.
+**Not yet measured.** Chat scroll jank over 1,000 messages (< 1% slow frames) has a Macrobenchmark harness in `mobile/benchmark` (`ChatScrollBenchmark`) and a Baseline Profile generator in `mobile/baselineprofile`, but no device run has been recorded. Optimistic send to render (< 16 ms) has **no benchmark yet**. `DeltaSyncAndOptimisticTest` checks the behavior of the optimistic queue on the JVM but does not time rendering.
 
 ## Architecture
 
@@ -89,7 +93,7 @@ flowchart LR
 | `core-api` | Google ID token and Email OTP login, PASETO v4.public access tokens with rotating refresh families, bootstrap, delta sync, messages, reactions, communities, RBAC, shadowban, reports, transactional outbox relay | 8080 | 256 MiB |
 | `gateway-ws` | `coder/websocket` hub for binary Protobuf frames, ref-counted NATS subscriptions, Valkey presence, slow-consumer `ForceResync` + close 4008, SIGTERM drain with close 1001 | 8081 | 384 MiB |
 | `media-worker` | SigV4 presigned PUT to R2 bound to `Content-Type`, `Content-Length` and `If-None-Match: *`; 512-byte magic-byte verifier; orphan reaper | 8082 | 128 MiB |
-| `notify-worker` | JetStream consumer, Valkey MGET online suppression, 2 s mention coalescer, FCM HTTP v1 sender (logs instead of sending when credentials are absent) | 8083 (internal `/healthz` only) | 128 MiB |
+| `notify-worker` | JetStream consumer, Valkey MGET online suppression, 2 s mention coalescer, FCM HTTP v1 sender (logs instead of sending when credentials are absent) | 8083 (internal `/healthz` and `/readyz`) | 128 MiB |
 
 Shared code lives in `backend/pkg`: Snowflake IDs, PASETO auth, RBAC bitmasks, NATS subjects and stream bootstrap (`natsub`), the HTTP Protobuf/Zstd codec and middleware (`httpx`), and generated Protobuf types. Goose migrations in `backend/migrations` are embedded in `core-api` and applied on startup.
 
@@ -125,7 +129,7 @@ make mobile-release             # R8 release APK + AAB
 make compose-dev-down           # stops the stack and DELETES dev volumes
 ```
 
-The dev override (`infra/docker-compose.dev.yml`) swaps every production adapter for a free local one. Ports bind to `127.0.0.1`: API on 8080, WS on 8081, media on 8082, and MinIO on 9000 with its console on 9001. `notify-worker` serves `/healthz` on 8083 inside the Compose network only; that port is not published.
+The dev override (`infra/docker-compose.dev.yml`) swaps every production adapter for a free local one. Ports bind to `127.0.0.1`: API on 8080, WS on 8081, media on 8082, and MinIO on 9000 with its console on 9001. `notify-worker` serves `/healthz` and `/readyz` on 8083 inside the Compose network; that port is not published.
 
 | Production adapter | Dev adapter |
 |---|---|

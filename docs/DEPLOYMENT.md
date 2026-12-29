@@ -518,7 +518,8 @@ version=$(sql -d jsr_restore -c "SELECT coalesce(max(version_id), 0) FROM goose_
 (( version > 0 )) || { echo "jsr_restore has no applied migrations; not cutting over" >&2; exit 1; }
 echo "jsr_restore: Goose version $version"
 for t in users communities channels memberships messages; do
-  printf '%-12s %s rows\n' "$t" "$(sql -d jsr_restore -c "SELECT count(*) FROM $t")"
+  count=$(sql -d jsr_restore -c "SELECT count(*) FROM $t")   # standalone, so set -e stops on a failed query
+  printf '%-12s %s rows\n' "$t" "$count"
 done
 read -rp "Type CUTOVER to replace the live jsr database: " answer
 [[ $answer == CUTOVER ]] || { echo "Aborted; jsr is unchanged" >&2; exit 1; }
@@ -548,16 +549,48 @@ If it fails at any point, the live `jsr` database has not been renamed. Read the
 
 Run the smoke tests from step 7. Clients reconnect and call `POST /v1/sync`. Messages written after the restored dump are gone from the server.
 
-**Re-enable backups only after the application checks out.** The first run overwrites today's `daily/` archive with the restored data. If you restored an older day, first copy any archive you may still need to `hold/`, a prefix that `backup-r2.sh` never writes or prunes:
+**Re-enable backups only after the application checks out.** The first run overwrites today's `daily/` archive with the restored data, and on Sundays (UTC) today's `weekly/` archive too. The script below copies each of those objects that exists to `hold/`, a prefix that `backup-r2.sh` never writes or prunes, and checks the copy's size. It enables the timer only when every object is either preserved or confirmed absent by an explicit 404 or `NoSuchKey`. Any other error, such as `AccessDenied`, a network failure or a failed copy, stops the script with the timer still disabled:
 
 ```bash
-# set -a; . /etc/jsr/backup.env; set +a
-# today=$(date -u +%F)
-# aws --endpoint-url "$BACKUP_ENDPOINT" s3 cp "s3://jsr-backups/daily/$today.dump.zst.age" \
-    "s3://jsr-backups/hold/$today.dump.zst.age" --only-show-errors || echo "no archive for $today"
-# systemctl enable --now jsr-backup.timer
-# systemctl start jsr-backup.service && journalctl -u jsr-backup.service -n 5 --no-pager
-# shred -u /root/jsr-restore/jsr-backup.agekey /root/jsr-restore/cutover.sh && rmdir /root/jsr-restore
+# cat > /root/jsr-restore/reenable-backups.sh <<'SH'
+set -euo pipefail
+set -a; . /etc/jsr/backup.env; set +a
+export AWS_PAGER=""
+r2() { aws --endpoint-url "$BACKUP_ENDPOINT" "$@"; }
+size() { r2 s3api head-object --bucket jsr-backups --key "$1" --query ContentLength --output text; }
+
+read -r day weekday < <(date -u '+%F %u')    # same UTC date and weekday as backup-r2.sh
+keys=("daily/$day.dump.zst.age")
+if [[ $weekday == 7 ]]; then keys+=("weekly/$day.dump.zst.age"); fi
+
+for key in "${keys[@]}"; do
+  if err=$(r2 s3api head-object --bucket jsr-backups --key "$key" 2>&1 >/dev/null); then
+    r2 s3 cp "s3://jsr-backups/$key" "s3://jsr-backups/hold/$key" --only-show-errors
+    src=$(size "$key")
+    dst=$(size "hold/$key")
+    [[ $dst == "$src" ]] || { echo "hold/$key is $dst bytes, $key is $src; timer stays disabled" >&2; exit 1; }
+    echo "Preserved $key as hold/$key ($src bytes)"
+  elif [[ $err == *"(404)"* || $err == *NoSuchKey* ]]; then
+    echo "No $key in R2; nothing to preserve"
+  else
+    printf '%s\n' "$err" >&2
+    echo "Could not confirm whether $key exists; timer stays disabled" >&2
+    exit 1
+  fi
+done
+
+systemctl enable --now jsr-backup.timer
+systemctl start jsr-backup.service
+journalctl -u jsr-backup.service -n 5 --no-pager
+SH
+# bash /root/jsr-restore/reenable-backups.sh
+```
+
+If it stops, fix the cause and run it again. Do not enable the timer by hand. The run also prunes `daily/` to the newest 7 archives, so copy any older archive you still need, such as the one you restored from, to `hold/` before running it. When it succeeds, remove the identity and scripts:
+
+```bash
+# shred -u /root/jsr-restore/jsr-backup.agekey /root/jsr-restore/cutover.sh /root/jsr-restore/reenable-backups.sh
+# rmdir /root/jsr-restore
 ```
 
 Drop `jsr_broken_*` once you no longer need it. Delete objects under `hold/` when you are done with them, because they count against R2 storage.
@@ -583,7 +616,7 @@ The new host starts with an empty database and the backup timer enabled. Keep th
 
 6. Follow 9.3 from **Copy the age identity in** through **Run it**. The script renames the empty database to `jsr_broken_<timestamp>`, which you can drop after step 8.
 7. Start the stack with `jsr up -d`. Update the `api` and `ws` A records if the public IP changed, then run the step 7 smoke tests.
-8. Re-enable backups and remove the identity as in the last block of 9.3.
+8. Re-enable backups with `reenable-backups.sh` from the last blocks of 9.3, then remove the identity and scripts. Keep the timer disabled until that script succeeds.
 
 R2 media needs no restore. It lives in Cloudflare and does not depend on the VM.
 
@@ -614,7 +647,7 @@ These are open items found while writing this runbook. Each one needs its own ta
 | 4 | The Caddyfile proxies every path on `ws.jamshedpur.tech`, including gateway `GET /metrics`. | Connection and subscription counters are public. | None. Block `/metrics` in Caddy in a follow-up. |
 | 5 | `release.yml` has no step that supplies `google-services.json`. | CI-built AAB/APK ship with push disabled. | Build the Play release locally with the file in place (5.5). |
 | 6 | The Android shell does not yet pass `onGoogleSignInRequested` to `JsrApp`. | Email OTP is the only working production login, so the Resend Free daily cap of 100 emails limits new sign-ins for everyone. The server side of Google sign-in is ready. | None. Wire Google sign-in before expecting more than about 100 OTP emails per day. |
-| 7 | Load, chaos and backup runs used local x86-64 Docker stacks, and the security regression run used linux/amd64. The idle test held 5,000 sockets on **one** user identity (user 1). The latency test timed 63 receivers plus one untimed k6 observer. Device benchmarks for TTID and scroll jank were never run, and no optimistic-send benchmark exists. | ARM64 capacity, distinct-user cost, many-reader latency and client SLOs are unverified. | Rerun `tests/load` unchanged on the A1 before opening DNS. A distinct-user test needs driver changes first ([COST_AUDIT.md](COST_AUDIT.md#what-5000-concurrent-users-means-here)). Run `mobile/benchmark` on a device. |
+| 7 | Load, chaos and backup runs used local x86-64 Docker stacks, and the security regression run used linux/amd64. The idle test held 5,000 sockets on **one** user identity (user 1). The latency test timed 63 receivers plus one untimed k6 observer. Cold start TTID was measured on Android 14 in Wave 6, but the scroll-jank device benchmark was never run, and no optimistic-send benchmark exists. | ARM64 capacity, distinct-user cost, many-reader latency, scroll jank and optimistic-send latency are unverified. | Rerun `tests/load` unchanged on the A1 before opening DNS. A distinct-user test needs driver changes first ([COST_AUDIT.md](COST_AUDIT.md#what-5000-concurrent-users-means-here)). Run `ChatScrollBenchmark` from `mobile/benchmark` on a device. |
 | 8 | Security findings F3 (avatar key not tied to a verified object), F5 (access tokens survive family revocation for up to 15 minutes) and F6 (signature-only MIME check) are open. | Low or informational risk. | F6 is mitigated by the isolated `media.` origin and `nosniff` (4.3). |
 | 9 | Nothing in production publishes `jsr.media.verify`. media-worker only consumes it. The T5.4 integration drill published verification jobs to JetStream itself. | Uploaded objects never become `verified`. The reaper deletes the row and the R2 object about one hour after the presign, so attachments in sent messages point at deleted objects. | None. **Go-live blocker for media.** Add a publisher, then pass the check in step 7.4. |
 | 10 | The release app sets `MEDIA_BASE_URL` to `https://api.jamshedpur.tech` (`mobile/androidApp/build.gradle.kts`). `core-api` leaves `url` empty in outgoing attachments, so `UiMappers.kt` builds `https://api.jamshedpur.tech/<object_key>`. Caddy routes that path to `core-api`, which has no object route. | Peers cannot load images even when the object exists and is verified. | None in configuration. **Go-live blocker for media.** Needs a client or server change so peers read from `media.jamshedpur.tech`. |

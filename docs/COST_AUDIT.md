@@ -139,15 +139,16 @@ None of these inputs is measured. Replace them with real values once they exist:
 
 | Meter | Formula | Planning result | Free | Share |
 |---|---|---:|---:|---:|
-| Storage, media | 30 × U × S per month, **cumulative** | +1.2 GB every month | | |
+| Storage, media | U × S per day, **cumulative** | +0.04 GB every day (+1.2 GB per 30-day month) | | |
 | Storage, backups | 12 × D at the daily peak | 0.6 GB | | |
-| Storage, total after month m | 1.2 × m + 0.6 GB | 4.2 GB at m = 3; 7.8 GB at m = 6; 10.2 GB at m = 8 | 10 GB-month | over in month 8 |
+| Storage at the end of month m (not billed) | 1.2 × m + 0.6 GB | 4.2 GB at m = 3; 7.8 GB at m = 6; 10.2 GB at m = 8; 11.4 GB at m = 9 | | |
+| Storage billed in month m (30-day average of daily peaks) | 1.2 × (m − 1) + 0.04 × 15.5 + 0.6 = 1.2 × m + 0.02 GB-month | 3.62 at m = 3; 7.22 at m = 6; **9.62 at m = 8**; **10.82 at m = 9** | 10 GB-month | first overage in month 9 |
 | Class A | 30 × U + 35 × (1 + 2 + ⌈D / 8 MiB⌉) | 6,000 + 35 × 9 = **6,315** | 1,000,000 | 0.63% |
 | Class B | 30 × U × (1 + 30) + 35 × (1 + ⌈D / 8 MiB⌉) | 186,000 + 245 = **186,245** | 10,000,000 | 1.86% |
 
 At D = 50 MB, ⌈D / 8 MiB⌉ = 6 parts. The conclusions:
 
-- **Storage is the binding R2 meter**, and it is a runway, not a steady state. At this scenario's rate the free 10 GB-month runs out in about the eighth month. After that, each extra GB-month costs USD 0.0185, or USD 0.015 until 2027-03-15 for subscriptions started before 2027-01-01. At month 12 the buckets hold about 15 GB, which bills 5–6 GB-month after rounding, about USD 0.10 per month. Small, but no longer ₹0.
+- **Storage is the binding R2 meter**, and it is a runway, not a steady state. R2 bills the 30-day average of each day's peak, not the month-end size. At this scenario's rate, month 8 ends at 10.2 GB but averages 9.62 GB-month, which is still free. Month 9 averages 10.82 GB-month and is the first month with an overage, billed as 1 GB-month after rounding up. Each extra GB-month costs USD 0.0185, or USD 0.015 until 2027-03-15 for subscriptions started before 2027-01-01. Month 12 ends at 15.0 GB and averages 14.42 GB-month, which bills 5 GB-month after rounding, USD 0.075–0.0925 per month. Small, but no longer ₹0.
 - Backups alone break the free tier once 12 × D exceeds 10 GB, at a dump size of about 830 MB, regardless of media.
 - Operations have wide headroom. Class A grows by one operation per 8 MiB of archive per publish. A 1 GB archive needs 120 parts, so it adds 35 × 123 ≈ 4,300 Class A operations per month, still under 0.5% of the free amount.
 
