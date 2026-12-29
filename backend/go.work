@@ -6,4 +6,5 @@ use (
 	./services/core-api
 	./services/gateway-ws
 	./services/media-worker
+	./services/notify-worker
 )
