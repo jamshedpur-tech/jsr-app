@@ -54,7 +54,7 @@ internal fun JsrQueries.upsertMapPin(pin: MapPin, myVote: Int?) {
             serverId = id,
         )
     }
-    if (myVote != null) setServerVote(myVote = myVote.toLong(), serverId = pin.id, version = pin.version)
+    if (myVote != null) setServerVoteAtVersion(myVote = myVote.toLong(), serverId = pin.id, version = pin.version)
 }
 
 internal fun JsrQueries.removeMapPin(removal: MapPinRemoval, removedAtMs: Long) {
@@ -272,8 +272,11 @@ class MapPinSync(
                 val current = selectMapPin(localId).executeAsOneOrNull()
                 if (current != null) removeServerPin(version = current.version, removedAtMs = serverNow(), serverId = serverId)
             } else {
-                upsertMapPin(pin, reply.my_vote)
+                upsertMapPin(pin, myVote = null)
             }
+            // A live frame newer than reply.pin may already be stored, so upsertMapPin can skip the pin.
+            // The reply's my_vote still has to land before pending_vote is cleared, or the old vote shows.
+            setServerVote(myVote = reply.my_vote.toLong(), serverId = serverId)
             settleVote(localId = localId, sent = sent)
         }
     }

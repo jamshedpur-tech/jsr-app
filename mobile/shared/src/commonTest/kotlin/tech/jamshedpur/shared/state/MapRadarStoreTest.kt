@@ -5,6 +5,7 @@ import io.ktor.http.*
 import jsr.v1.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.channels.Channel as Pipe
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -50,6 +51,8 @@ class MapRadarStoreTest {
         var voteStatus = HttpStatusCode.OK
         var voteGate: CompletableDeferred<Unit>? = null
         var voteReply: (Long, Int) -> VoteMapPinResponse = { id, value -> VoteMapPinResponse(pin(id, version = 2), my_vote = value) }
+        /** Holds subscribe_map frames inside the socket write until completed. */
+        var subscribeMapGate: CompletableDeferred<Unit>? = null
         val engine = MockEngine.create {
             dispatcher = this@Fixture.dispatcher
             addHandler { req ->
@@ -112,9 +115,12 @@ class MapRadarStoreTest {
         suspend fun seed(vararg rows: MapPin) = store.transaction { rows.forEach { upsertMapPin(it, it.my_vote) } }
 
         val pins get() = radar.state.value.pins
+
+        suspend fun row(nonce: String) = store.transaction { selectMapPinByNonce(nonce).executeAsOneOrNull() }
         val ids get() = pins.map { it.serverId }
 
         override suspend fun send(frame: ClientFrame) {
+            if (frame.subscribe_map != null) subscribeMapGate?.await()
             sent += frame
             if (frame.subscribe_map != null) log += "subscribe_map"
             if (frame.unsubscribe_map != null) log += "unsubscribe_map"
@@ -370,6 +376,150 @@ class MapRadarStoreTest {
                 assertNull(selectSyncMeta(SyncMetaKeys.MAP_NEXT_SINCE_MS).executeAsOneOrNull())
                 assertNull(selectSyncMeta(SyncMetaKeys.MAP_CLOCK_SKEW_MS).executeAsOneOrNull())
             }
+        }
+    }
+
+    @Test
+    fun removalOfUnknownPinLeavesTombstoneThatBlocksDelayedUpserts() = runTest {
+        Fixture(this).useFixture { f ->
+            f.live()
+            f.seed(f.pin(121, category = MapPinCategory.MAP_PIN_CATEGORY_TOLL_INFRA, permanent = true))
+            runCurrent()
+            val author = MapPinRemovalReason.MAP_PIN_REMOVAL_REASON_AUTHOR
+            // The removal overtakes the pin's own upserts.
+            f.emit(ServerFrame(map_delta = MapPinDelta(removed = listOf(MapPinRemoval(120, author, 5)))))
+            val tombstone = assertNotNull(f.row("removed-120"))
+            assertEquals(120L, tombstone.server_id)
+            assertEquals("REMOVED", tombstone.status)
+            assertEquals(5L, tombstone.version)
+            assertEquals(f.wallNow(), tombstone.updated_at_ms)
+            assertEquals(f.wallNow(), tombstone.expires_at_ms)
+            assertEquals(listOf(121L), f.ids)
+
+            f.emit(ServerFrame(map_delta = MapPinDelta(upserted = listOf(f.pin(120, version = 4)))))
+            f.emit(ServerFrame(map_delta = MapPinDelta(upserted = listOf(f.pin(120, version = 5)))))
+            assertEquals(listOf(121L), f.ids)
+
+            // A snapshot without the pin keeps the tombstone, so a later stale frame still cannot add it.
+            f.page = { ListMapPinsResponse(listOf(f.pin(121, category = MapPinCategory.MAP_PIN_CATEGORY_TOLL_INFRA,
+                permanent = true)), full_snapshot = true, server_time_ms = f.wallNow()) }
+            f.repo.syncMapPins()
+            runCurrent()
+            assertNotNull(f.row("removed-120"))
+            f.emit(ServerFrame(map_delta = MapPinDelta(upserted = listOf(f.pin(120, version = 3)))))
+            assertEquals(listOf(121L), f.ids)
+
+            // The same holds for removals that come in an HTTP page.
+            f.page = { ListMapPinsResponse(removed = listOf(MapPinRemoval(130, author, 2)),
+                next_since_ms = BASE, server_time_ms = f.wallNow()) }
+            f.repo.syncMapPins()
+            runCurrent()
+            assertEquals("REMOVED", f.row("removed-130")?.status)
+            f.emit(ServerFrame(map_delta = MapPinDelta(upserted = listOf(f.pin(130, version = 2)))))
+            assertEquals(listOf(121L), f.ids)
+
+            // A genuinely newer version is a re-publish and replaces the tombstone.
+            f.emit(ServerFrame(map_delta = MapPinDelta(upserted = listOf(f.pin(120, version = 6)))))
+            assertEquals(setOf(120L, 121L), f.ids.toSet())
+            assertEquals("SENT", f.row("removed-120")?.status)
+
+            // Old tombstones are purged. The live permanent pin stays.
+            advanceTimeBy(60 * 60 * 1000L + 1)
+            runCurrent()
+            f.repo.purgeExpiredMapPins()
+            runCurrent()
+            assertNull(f.row("removed-130"))
+            assertEquals(setOf(120L, 121L), f.ids.toSet())
+            assertTrue(f.pins.single { it.serverId == 121L }.permanent)
+        }
+    }
+
+    @Test
+    fun voteReplyOlderThanLiveFrameStillReconcilesMyVote() = runTest {
+        Fixture(this).useFixture { f ->
+            f.live()
+            f.seed(f.pin(140, version = 1, confirm = 2))
+            runCurrent()
+            val local = f.pins.single().localId
+
+            f.voteGate = CompletableDeferred()
+            f.voteReply = { id, value -> VoteMapPinResponse(f.pin(id, version = 2, confirm = 3), my_vote = value) }
+            f.radar.vote(local, 1)
+            runCurrent()
+            assertEquals(1, f.votes.single().value_)
+            assertEquals(140L, f.votes.single().pin_id)
+            assertTrue(f.pins.single().votePending)
+
+            // The vote's broadcast and a later change land before the HTTP reply.
+            f.emit(ServerFrame(map_delta = MapPinDelta(upserted = listOf(f.pin(140, version = 3, confirm = 3, clear = 1)))))
+            with(f.pins.single()) {
+                assertEquals(1L, myVote)
+                assertTrue(votePending)
+            }
+
+            f.voteGate?.complete(Unit)
+            runCurrent()
+            with(f.pins.single()) {
+                assertEquals(1L, myVote)
+                assertFalse(votePending)
+                // Version 3 stays. The older reply pin is skipped.
+                assertEquals(3L, confirmCount)
+                assertEquals(1L, clearCount)
+            }
+            assertEquals(3L, f.row("server-140")?.version)
+            assertEquals(1L, f.row("server-140")?.my_vote)
+            assertNull(f.radar.state.value.error)
+        }
+    }
+
+    @Test
+    fun subscribeMapReturnsOnlyAfterFrameIsWritten() = runTest {
+        Fixture(this).useFixture { f ->
+            f.live()
+            f.subscribeMapGate = CompletableDeferred()
+            var returned = false
+            launch {
+                f.ws.subscribeMap()
+                returned = true
+            }
+            f.radar.enter()
+            runCurrent()
+            // The frame is queued but the socket write has not finished: no return and no GET yet.
+            assertFalse(returned)
+            assertTrue(f.log.isEmpty(), f.log.toString())
+
+            f.subscribeMapGate?.complete(Unit)
+            runCurrent()
+            assertTrue(returned)
+            assertEquals(listOf("subscribe_map", "GET since=0"), f.log)
+            assertEquals(1, f.sent.count { it.subscribe_map != null })
+        }
+    }
+
+    @Test
+    fun subscribeMapSurvivesSocketLossAndReconnectFlushesBeforeLive() = runTest {
+        Fixture(this).useFixture { f ->
+            f.live()
+            f.subscribeMapGate = CompletableDeferred()
+            f.radar.enter()
+            runCurrent()
+            assertTrue(f.log.isEmpty())
+
+            // The socket dies with the frame unwritten. subscribeMap returns, but nothing syncs offline.
+            f.emit(ServerFrame(force_resync = ForceResync("test")))
+            assertEquals(WsConnectionState.BACKOFF, f.ws.state.value)
+            assertTrue(f.log.isEmpty(), f.log.toString())
+
+            // The next session re-sends the frame and holds LIVE until it is written.
+            advanceTimeBy(1_001)
+            runCurrent()
+            assertEquals(WsConnectionState.AUTHENTICATING, f.ws.state.value)
+            assertTrue(f.log.isEmpty(), f.log.toString())
+
+            f.subscribeMapGate?.complete(Unit)
+            runCurrent()
+            assertEquals(WsConnectionState.LIVE, f.ws.state.value)
+            assertEquals(listOf("subscribe_map", "GET since=0"), f.log)
         }
     }
 }

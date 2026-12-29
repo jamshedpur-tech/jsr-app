@@ -296,8 +296,9 @@ selectMapPinByNonce:
 SELECT * FROM map_pin WHERE client_nonce = :clientNonce;
 
 -- Server rows a full snapshot may drop. Rows touched after the snapshot was cut are kept.
+-- Tombstones are kept too: they must outlive delayed live frames and only purgeExpiredPins drops them.
 selectSnapshotCandidates:
-SELECT * FROM map_pin WHERE server_id IS NOT NULL AND updated_at_ms <= :before;
+SELECT * FROM map_pin WHERE server_id IS NOT NULL AND updated_at_ms <= :before AND status != 'REMOVED';
 
 insertOptimisticPin:
 INSERT OR IGNORE INTO map_pin (
@@ -347,14 +348,28 @@ upsertServerPin {
     WHERE NOT EXISTS (SELECT 1 FROM map_pin WHERE server_id = :serverId);
 }
 
-setServerVote:
+-- Viewer vote carried by a sync page or create reply. Skipped when a newer row is already stored.
+setServerVoteAtVersion:
 UPDATE map_pin SET my_vote = :myVote
 WHERE server_id = :serverId AND version <= :version AND status != 'REMOVED';
 
-removeServerPin:
-UPDATE map_pin SET status = 'REMOVED', version = :version, updated_at_ms = :removedAtMs,
-    pending_vote = NULL
-WHERE server_id = :serverId AND version <= :version;
+-- Vote reply: the newest word on this viewer's vote, even when a newer live frame replaced the row.
+setServerVote:
+UPDATE map_pin SET my_vote = :myVote WHERE server_id = :serverId;
+
+-- A removal for an unknown pin leaves a minimal tombstone, so a delayed older upsert cannot add it.
+removeServerPin {
+    UPDATE map_pin SET status = 'REMOVED', version = :version, updated_at_ms = :removedAtMs,
+        pending_vote = NULL
+    WHERE server_id = :serverId AND version <= :version;
+    INSERT INTO map_pin (
+        server_id, client_nonce, category, title, description, lat_e6, lng_e6, author_id,
+        created_at_ms, expires_at_ms, updated_at_ms, version, status
+    )
+    SELECT :serverId, 'removed-' || :serverId, 1, '', '', 0, 0, 0,
+        0, :removedAtMs, :removedAtMs, :version, 'REMOVED'
+    WHERE NOT EXISTS (SELECT 1 FROM map_pin WHERE server_id = :serverId);
+}
 
 setPendingVote:
 UPDATE map_pin SET pending_vote = :vote WHERE local_id = :localId;
@@ -389,7 +404,8 @@ DELETE FROM map_pin WHERE local_id = :localId AND server_id IS NULL;
 deleteMapPinRow:
 DELETE FROM map_pin WHERE local_id = :localId;
 
--- Permanent pins and pins without an expiry are never purged. Unpublished pins are kept for retry.
+-- Live permanent pins and pins without an expiry are never purged. Unpublished pins are kept for retry.
+-- Tombstones (status REMOVED, including permanent ones) go once removed before :before.
 purgeExpiredPins:
 DELETE FROM map_pin
 WHERE (permanent = 0 AND expires_at_ms > 0 AND expires_at_ms < :before AND server_id IS NOT NULL)
