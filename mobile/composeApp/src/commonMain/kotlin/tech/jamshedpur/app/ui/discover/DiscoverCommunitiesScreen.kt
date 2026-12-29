@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,15 +14,16 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,34 +36,47 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import jsr.v1.Community
 import jsr.v1.JoinCommunityRequest
-import tech.jamshedpur.app.ui.theme.BadgeLabel
-import tech.jamshedpur.app.ui.theme.ButtonLabel
+import tech.jamshedpur.app.ui.shell.initialsOf
+import tech.jamshedpur.app.ui.theme.ButtonShape
 import tech.jamshedpur.app.ui.theme.CanvasBlack
-import tech.jamshedpur.app.ui.theme.CardShape
-import tech.jamshedpur.app.ui.theme.ChannelHeader
+import tech.jamshedpur.app.ui.theme.HairlineBorder
 import tech.jamshedpur.app.ui.theme.JsrIcons
+import tech.jamshedpur.app.ui.theme.JsrTextField
 import tech.jamshedpur.app.ui.theme.Lg
 import tech.jamshedpur.app.ui.theme.Md
+import tech.jamshedpur.app.ui.theme.MessageAuthor
+import tech.jamshedpur.app.ui.theme.MessageBody
 import tech.jamshedpur.app.ui.theme.MinTouchTarget
-import tech.jamshedpur.app.ui.theme.MoltenAmber
-import tech.jamshedpur.app.ui.theme.MoltenAmberGlow
 import tech.jamshedpur.app.ui.theme.OledAvatar
-import tech.jamshedpur.app.ui.theme.OledCard
-import tech.jamshedpur.app.ui.theme.OledIconButton
 import tech.jamshedpur.app.ui.theme.OledPrimaryButton
-import tech.jamshedpur.app.ui.theme.PillShape
+import tech.jamshedpur.app.ui.theme.OledSecondaryButton
 import tech.jamshedpur.app.ui.theme.ScreenTitle
 import tech.jamshedpur.app.ui.theme.Sm
+import tech.jamshedpur.app.ui.theme.SubtitleText
+import tech.jamshedpur.app.ui.theme.SupportingText
+import tech.jamshedpur.app.ui.theme.SurfaceHover
 import tech.jamshedpur.app.ui.theme.SurfaceSlate
+import tech.jamshedpur.app.ui.theme.TextMuted
 import tech.jamshedpur.app.ui.theme.TextPrimary
 import tech.jamshedpur.app.ui.theme.TextSecondary
 import tech.jamshedpur.app.ui.theme.Xs
 
-private val categories = listOf("All", "City", "Colleges", "Tech", "Jobs", "Events")
+private val categories = listOf("All", "City", "Colleges", "Tech", "Jobs")
+
+private val RowAvatarSize = 40.dp
+private val ChipHeight = 32.dp
+
+// Directory dividers start under the text column: 16dp margin + 40dp avatar + 12dp gap.
+private val DividerInset = 68.dp
 
 @Composable
 fun DiscoverCommunitiesScreen(
@@ -83,106 +98,175 @@ fun DiscoverCommunitiesScreen(
 
     LazyColumn(
         modifier.fillMaxSize().background(CanvasBlack).imePadding(),
-        contentPadding = PaddingValues(Lg),
-        verticalArrangement = Arrangement.spacedBy(Md),
+        contentPadding = PaddingValues(bottom = Lg),
     ) {
+        item("header", "header") {
+            // End padding keeps the title clear of a host-provided close button on the same line.
+            Text(
+                "Discover",
+                Modifier.fillMaxWidth().heightIn(min = MinTouchTarget)
+                    .padding(start = Lg, end = MinTouchTarget + Sm)
+                    .wrapContentHeight(Alignment.CenterVertically)
+                    .semantics { heading() },
+                style = ScreenTitle, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
         item("search", "search") {
-            Text("Discover communities", style = ScreenTitle, color = TextPrimary)
-            OutlinedTextField(
+            JsrTextField(
                 value = search,
                 onValueChange = { search = it },
-                modifier = Modifier.fillMaxWidth().padding(top = Md),
-                singleLine = true,
-                leadingIcon = { Icon(JsrIcons.Search, null) },
-                label = { Text("Search Jamshedpur", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                trailingIcon = if (search.isEmpty()) null else {
-                    { OledIconButton(JsrIcons.Close, "Clear search", { search = "" }) }
-                },
+                modifier = Modifier.padding(horizontal = Lg, vertical = Sm),
+                placeholder = "Search Jamshedpur communities",
+                leadingIcon = JsrIcons.Search,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             )
         }
         item("categories", "categories") {
-            Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(Sm)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Lg - Xs),
+            ) {
                 categories.forEach { label ->
-                    FilterChip(
-                        selected = category == label,
-                        onClick = { category = label },
-                        modifier = Modifier.heightIn(min = MinTouchTarget),
-                        shape = PillShape,
-                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
+                    CategoryChip(label, selected = category == label) { category = label }
                 }
             }
         }
         item("invite", "invite") {
-            OledCard(Modifier.fillMaxWidth().clip(CardShape).clickable(role = Role.Button) { showInvite = true }) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Md)) {
-                    Icon(JsrIcons.ShareInvite, null, tint = MoltenAmber)
-                    Text("Join via Invite Code", Modifier.weight(1f), style = ButtonLabel)
-                    Icon(JsrIcons.ChevronRight, null, tint = TextSecondary)
-                }
+            Row(
+                Modifier.fillMaxWidth().padding(top = Sm)
+                    .clickable(role = Role.Button) { showInvite = true }
+                    .heightIn(min = 52.dp).padding(horizontal = Lg),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Md),
+            ) {
+                Text(
+                    "Join with an invite code", Modifier.weight(1f),
+                    style = MessageBody, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Icon(JsrIcons.ChevronRight, null, Modifier.size(20.dp), tint = TextMuted)
             }
+            HorizontalDivider(thickness = 1.dp, color = HairlineBorder)
         }
         if (results.isEmpty()) {
-            item("empty", "empty") { Text("No communities found", color = TextSecondary) }
+            item("empty", "empty") {
+                Text(
+                    "No communities found", Modifier.padding(Lg),
+                    style = SupportingText, color = TextSecondary,
+                )
+            }
         }
         items(results, key = { it.id }, contentType = { "community" }) { community ->
-            CommunityCard(community, community.id in joinedIds) {
+            CommunityRow(community, community.id in joinedIds) {
                 onJoin(JoinCommunityRequest(community_id = community.id))
             }
+            HorizontalDivider(Modifier.padding(start = DividerInset), thickness = 1.dp, color = HairlineBorder)
         }
     }
     if (showInvite) {
         var code by rememberSaveable { mutableStateOf("") }
+        val submit = {
+            if (code.isNotBlank()) {
+                showInvite = false
+                onJoin(JoinCommunityRequest(invite_code = code.trim()))
+            }
+        }
         AlertDialog(
             onDismissRequest = { showInvite = false },
             containerColor = SurfaceSlate,
-            title = { Text("Join via Invite Code") },
+            titleContentColor = TextPrimary,
+            title = { Text("Join with an invite code", maxLines = 2, overflow = TextOverflow.Ellipsis) },
             text = {
-                OutlinedTextField(
+                JsrTextField(
                     value = code,
                     onValueChange = { code = it },
-                    singleLine = true,
-                    label = { Text("Invite code", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    label = "Invite code",
+                    placeholder = "e.g. STEEL42",
+                    containerColor = SurfaceHover,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Characters,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { submit() }),
                 )
             },
-            confirmButton = {
-                OledPrimaryButton("Join", {
-                    showInvite = false
-                    onJoin(JoinCommunityRequest(invite_code = code.trim()))
-                }, enabled = code.isNotBlank())
-            },
+            confirmButton = { OledPrimaryButton("Join", submit, enabled = code.isNotBlank()) },
             dismissButton = {
                 TextButton({ showInvite = false }, Modifier.heightIn(min = MinTouchTarget)) {
-                    Text("Cancel", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Cancel", color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             },
         )
     }
 }
 
+/** 32dp visual chip centred in a 48dp touch target. Selection is a neutral fill, never an accent. */
 @Composable
-private fun CommunityCard(community: Community, joined: Boolean, onJoin: () -> Unit) {
-    OledCard(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Md)) {
-            OledAvatar(community.name.take(2).uppercase(), size = MinTouchTarget)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Xs)) {
-                Text(community.name, style = ChannelHeader, maxLines = 2, overflow = TextOverflow.Ellipsis)
+private fun CategoryChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.heightIn(min = MinTouchTarget)
+            .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = Xs),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier.heightIn(min = ChipHeight).clip(ButtonShape)
+                .background(if (selected) SurfaceHover else CanvasBlack)
+                .padding(horizontal = Md),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                label,
+                style = SubtitleText.copy(fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal),
+                color = if (selected) TextPrimary else TextSecondary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun CommunityRow(community: Community, joined: Boolean, onJoin: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = Lg, vertical = Md),
+        horizontalArrangement = Arrangement.spacedBy(Md),
+    ) {
+        OledAvatar(
+            initialsOf(community.name),
+            size = RowAvatarSize,
+            seedKey = community.slug.ifBlank { community.id.toString() },
+        )
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                community.name, style = MessageAuthor, color = TextPrimary,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${community.category.ifBlank { "General" }} · ${memberCountLabel(community.member_count)}",
+                style = SupportingText, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (community.description.isNotBlank()) {
                 Text(
-                    community.category.ifBlank { "General" },
-                    Modifier.background(MoltenAmberGlow, PillShape).padding(Sm, Xs),
-                    style = BadgeLabel, color = MoltenAmber, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    community.description, Modifier.padding(top = 2.dp),
+                    style = SupportingText, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
             }
         }
-        Text(
-            community.description, Modifier.padding(vertical = Md), color = TextSecondary,
-            style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sm)) {
-            Icon(JsrIcons.Users, null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-            val count = community.member_count
-            Text(if (count == 1) "1 member" else "$count members", Modifier.weight(1f), style = BadgeLabel)
-            OledPrimaryButton(if (joined) "Joined" else "Join", onJoin, enabled = !joined)
+        if (joined) {
+            Text("Joined ✓", Modifier.padding(top = 2.dp), style = SupportingText, color = TextMuted, maxLines = 1)
+        } else {
+            // Keeps the shared 50dp button height so the target never drops below 48dp.
+            OledSecondaryButton("Join", onJoin)
         }
+    }
+}
+
+private fun memberCountLabel(count: Int): String = when {
+    count == 1 -> "1 member"
+    count < 1_000 -> "$count members"
+    else -> {
+        val tenths = count / 100
+        val whole = tenths / 10
+        val fraction = tenths % 10
+        (if (fraction == 0 || whole >= 100) "${whole}k" else "$whole.${fraction}k") + " members"
     }
 }
