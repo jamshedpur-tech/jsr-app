@@ -82,9 +82,8 @@ func (f *fakeStore) Join(_ context.Context, t JoinTarget, userID int64, roleBits
 	return &jsrv1.Community{Id: 10, Slug: "jamshedpur-tech", MemberCount: 2}, nil
 }
 
-func (f *fakeStore) MemberRoleBits(_ context.Context, communityID, userID int64) (uint64, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
+// role returns the caller's role bits, mirroring PGStore's membership check.
+func (f *fakeStore) role(communityID, userID int64) (uint64, error) {
 	bits, ok := f.roles[[2]int64{communityID, userID}]
 	if !ok {
 		return 0, ErrNotMember
@@ -92,17 +91,32 @@ func (f *fakeStore) MemberRoleBits(_ context.Context, communityID, userID int64)
 	return bits, nil
 }
 
-func (f *fakeStore) CreateChannel(_ context.Context, c NewChannel) (*jsrv1.Channel, error) {
+func (f *fakeStore) CreateChannel(_ context.Context, actorID int64, c NewChannel) (*jsrv1.Channel, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	bits, err := f.role(c.CommunityID, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if !CanManageChannels(bits) {
+		return nil, ErrForbidden
+	}
 	f.channels = append(f.channels, c)
 	return &jsrv1.Channel{Id: c.ID, CommunityId: c.CommunityID, Name: c.Name, Topic: c.Topic,
 		Kind: KindToProto(c.Kind), SlowmodeSec: uint32(c.SlowmodeSec), Position: uint32(c.Position)}, nil
 }
 
-func (f *fakeStore) Members(_ context.Context, _ int64, _ int) ([]*jsrv1.CommunityMember, error) {
+// Members counts only authorized listings in membersCalls.
+func (f *fakeStore) Members(_ context.Context, actorID, communityID int64, _ int) ([]*jsrv1.CommunityMember, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	bits, err := f.role(communityID, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if !rbac.Has(bits, rbac.PermRead) {
+		return nil, ErrForbidden
+	}
 	f.membersCalls++
 	out := make([]*jsrv1.CommunityMember, len(f.membersResult))
 	for i, m := range f.membersResult {

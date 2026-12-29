@@ -15,6 +15,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/httpx"
@@ -43,12 +44,23 @@ const (
 	// PageSize is the maximum number of messages returned per channel by
 	// POST /v1/sync. has_more reports that more messages follow the last one.
 	PageSize = 100
-	// MaxCursors bounds the channels one sync request may ask for.
-	MaxCursors = 1000
+	// MaxPageBytes is the per-channel budget of encoded message bytes. A page
+	// stops early, with has_more set, when the next message would exceed it.
+	MaxPageBytes = 256 << 10
+	// MaxCursors bounds the channels one sync request may ask for. Larger
+	// batches get 400 invalid_argument; clients split them.
+	//
+	// Worst case a response carries MaxCursors pages of MaxPageBytes plus one
+	// message each (bodies are at most 4,000 characters, 16 KB in UTF-8):
+	// about 13 MiB before reactions, held roughly twice while it is
+	// marshalled. That leaves core-api's 256 MiB container limit room for
+	// concurrent requests.
+	MaxCursors = 50
 
-	maxBodyBytes     = 64 << 10
-	codeUnauthorized = "unauthorized"
-	codeNotFound     = "not_found"
+	maxBodyBytes        = 64 << 10
+	codeUnauthorized    = "unauthorized"
+	codeNotFound        = "not_found"
+	codeInvalidArgument = "invalid_argument"
 )
 
 // Service holds the dependencies of the bootstrap and sync handlers.
@@ -111,65 +123,41 @@ func (s *Service) sync(w http.ResponseWriter, r *http.Request, userID int64) {
 		httpx.WriteError(w, status, code, "invalid request body")
 		return
 	}
+	if len(req.GetCursors()) > MaxCursors {
+		httpx.WriteError(w, http.StatusBadRequest, codeInvalidArgument,
+			"too many cursors: at most "+strconv.Itoa(MaxCursors)+" per request")
+		return
+	}
 	cursors, msg := normalizeCursors(req.GetCursors())
 	if msg != "" {
 		httpx.WriteError(w, http.StatusBadRequest, httpx.CodeBadRequest, msg)
 		return
 	}
-	resp := &jsrv1.SyncResponse{Channels: make([]*jsrv1.SyncChannelMessages, 0, len(cursors))}
+	resp := &jsrv1.SyncResponse{ServerTimeMs: s.now().UnixMilli()}
 	if len(cursors) == 0 {
-		resp.ServerTimeMs = s.now().UnixMilli()
 		s.write(w, r, resp)
 		return
 	}
 
-	ids := make([]int64, len(cursors))
-	for i, c := range cursors {
-		ids[i] = c.ChannelID
-	}
-	readable, err := s.store.ReadableChannels(r.Context(), userID, ids)
-	if err != nil {
-		s.internal(w, r, "readable channels", err)
+	pages, err := s.store.Sync(r.Context(), userID, cursors, PageLimits{Messages: PageSize, Bytes: MaxPageBytes})
+	switch {
+	case err == nil:
+	case errors.Is(err, ErrForbidden):
+		// Reject the whole batch so a client cannot probe channel IDs.
+		httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "not a member of every requested channel")
+		return
+	default:
+		s.internal(w, r, "sync", err)
 		return
 	}
-	allowed := make(map[int64]struct{}, len(readable))
-	for _, id := range readable {
-		allowed[id] = struct{}{}
-	}
-	for _, id := range ids {
-		if _, ok := allowed[id]; !ok {
-			// Reject the whole batch so a client cannot probe channel IDs.
-			httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "not a member of every requested channel")
-			return
-		}
-	}
-
-	resp.ServerTimeMs = s.now().UnixMilli()
-	byChannel, err := s.store.MessagesAfter(r.Context(), userID, cursors, PageSize+1)
-	if err != nil {
-		s.internal(w, r, "messages after", err)
-		return
-	}
-	for _, c := range cursors {
-		msgs := byChannel[c.ChannelID]
-		page := &jsrv1.SyncChannelMessages{ChannelId: c.ChannelID}
-		if len(msgs) > PageSize {
-			msgs = msgs[:PageSize]
-			page.HasMore = true
-		}
-		page.Messages = msgs
-		resp.Channels = append(resp.Channels, page)
-	}
+	resp.Channels = pages
 	s.write(w, r, resp)
 }
 
 // normalizeCursors validates cursors and merges duplicate channels, keeping
 // the lowest last_seen_id so no message is skipped. Order of first appearance
-// is preserved.
+// is preserved. The handler enforces MaxCursors first.
 func normalizeCursors(in []*jsrv1.SyncChannelCursor) ([]Cursor, string) {
-	if len(in) > MaxCursors {
-		return nil, "too many cursors"
-	}
 	out := make([]Cursor, 0, len(in))
 	index := make(map[int64]int, len(in))
 	for _, c := range in {

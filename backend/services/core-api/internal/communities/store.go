@@ -11,6 +11,7 @@ import (
 var (
 	ErrNotFound        = errors.New("communities: not found")
 	ErrNotMember       = errors.New("communities: caller is not a member")
+	ErrForbidden       = errors.New("communities: permission denied")
 	ErrSlugTaken       = errors.New("communities: slug already taken")
 	ErrInviteCodeTaken = errors.New("communities: invite code collision")
 )
@@ -29,15 +30,18 @@ type Store interface {
 	// existing membership is left unchanged. It returns ErrNotFound when no
 	// joinable community matches.
 	Join(ctx context.Context, t JoinTarget, userID int64, roleBits uint64) (*jsrv1.Community, error)
-	// MemberRoleBits returns the caller's role bits in communityID, or
-	// ErrNotMember.
-	MemberRoleBits(ctx context.Context, communityID, userID int64) (uint64, error)
-	// CreateChannel inserts a channel. A zero Position appends it after the
-	// community's last channel.
-	CreateChannel(ctx context.Context, c NewChannel) (*jsrv1.Channel, error)
-	// Members lists up to limit members of communityID, highest role first.
+	// CreateChannel inserts a channel on behalf of actorID. The actor's
+	// membership is checked and locked in the same transaction as the
+	// insert, so a concurrent role change either completes first and is
+	// honored or waits until the channel exists. It returns ErrNotMember,
+	// ErrForbidden when the actor lacks CanManageChannels, or ErrNotFound.
+	// A zero Position appends the channel after the community's last one.
+	CreateChannel(ctx context.Context, actorID int64, c NewChannel) (*jsrv1.Channel, error)
+	// Members lists up to limit members of communityID, highest role first,
+	// after checking in the same snapshot that actorID is a member with
+	// rbac.PermRead. It returns ErrNotMember or ErrForbidden otherwise.
 	// Online is always false; presence is filled in by the handler.
-	Members(ctx context.Context, communityID int64, limit int) ([]*jsrv1.CommunityMember, error)
+	Members(ctx context.Context, actorID, communityID int64, limit int) ([]*jsrv1.CommunityMember, error)
 }
 
 // DiscoverFilter narrows GET /v1/communities/discover.

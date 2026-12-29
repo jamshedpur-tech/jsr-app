@@ -261,26 +261,12 @@ func (s *Service) createChannel(w http.ResponseWriter, r *http.Request, userID i
 		return
 	}
 
-	bits, err := s.store.MemberRoleBits(r.Context(), communityID, userID)
-	switch {
-	case errors.Is(err, ErrNotMember):
-		httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "not a member of this community")
-		return
-	case err != nil:
-		s.internal(w, r, "member role", err)
-		return
-	}
-	if !CanManageChannels(bits) {
-		httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "manage channels permission required")
-		return
-	}
-
 	id, err := s.ids.Next()
 	if err != nil {
 		s.internal(w, r, "channel id", err)
 		return
 	}
-	ch, err := s.store.CreateChannel(r.Context(), NewChannel{
+	ch, err := s.store.CreateChannel(r.Context(), userID, NewChannel{
 		ID:          id,
 		CommunityID: communityID,
 		Name:        name,
@@ -292,6 +278,10 @@ func (s *Service) createChannel(w http.ResponseWriter, r *http.Request, userID i
 	switch {
 	case err == nil:
 		s.write(w, r, http.StatusCreated, ch)
+	case errors.Is(err, ErrNotMember):
+		httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "not a member of this community")
+	case errors.Is(err, ErrForbidden):
+		httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "manage channels permission required")
 	case errors.Is(err, ErrNotFound):
 		httpx.WriteError(w, http.StatusNotFound, codeNotFound, "community not found")
 	default:
@@ -304,22 +294,16 @@ func (s *Service) members(w http.ResponseWriter, r *http.Request, userID int64) 
 	if !ok {
 		return
 	}
-	bits, err := s.store.MemberRoleBits(r.Context(), communityID, userID)
+	list, err := s.store.Members(r.Context(), userID, communityID, membersLimit)
 	switch {
+	case err == nil:
 	case errors.Is(err, ErrNotMember):
 		httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "not a member of this community")
 		return
-	case err != nil:
-		s.internal(w, r, "member role", err)
-		return
-	}
-	if !rbac.Has(bits, rbac.PermRead) {
+	case errors.Is(err, ErrForbidden):
 		httpx.WriteError(w, http.StatusForbidden, httpx.CodeForbidden, "read permission required")
 		return
-	}
-
-	list, err := s.store.Members(r.Context(), communityID, membersLimit)
-	if err != nil {
+	default:
 		s.internal(w, r, "list members", err)
 		return
 	}

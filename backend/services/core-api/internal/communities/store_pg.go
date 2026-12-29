@@ -10,13 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jamshedpur-tech/jsr-app/backend/pkg/rbac"
 
 	jsrv1 "github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1"
 )
 
 // DB is the subset of *pgxpool.Pool used by PGStore.
 type DB interface {
-	Begin(ctx context.Context) (pgx.Tx, error)
+	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
@@ -96,7 +97,7 @@ LIMIT $3`
 
 // CreateCommunity implements Store.
 func (s *PGStore) CreateCommunity(ctx context.Context, n NewCommunity) (*jsrv1.Community, error) {
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("create community begin: %w", err)
 	}
@@ -152,7 +153,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 
 // Join implements Store.
 func (s *PGStore) Join(ctx context.Context, t JoinTarget, userID int64, roleBits uint64) (*jsrv1.Community, error) {
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		return nil, fmt.Errorf("join begin: %w", err)
 	}
@@ -194,11 +195,28 @@ VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`, communityID, userID, int64(roleBits
 	return c, nil
 }
 
-// MemberRoleBits implements Store.
+// MemberRoleBits returns userID's role bits in communityID, or
+// ErrNotMember. Handlers do not use it: authorization happens inside the
+// store transactions that act on it.
 func (s *PGStore) MemberRoleBits(ctx context.Context, communityID, userID int64) (uint64, error) {
+	return memberRoleBits(ctx, s.db, communityID, userID, false)
+}
+
+// rowQuerier is satisfied by both DB and pgx.Tx.
+type rowQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}
+
+// memberRoleBits reads a membership's role bits. forShare locks the row
+// FOR SHARE until the surrounding transaction ends, holding off concurrent
+// role changes and removal.
+func memberRoleBits(ctx context.Context, q rowQuerier, communityID, userID int64, forShare bool) (uint64, error) {
+	sql := `SELECT role_bits FROM memberships WHERE community_id = $1 AND user_id = $2`
+	if forShare {
+		sql += ` FOR SHARE`
+	}
 	var bits int64
-	err := s.db.QueryRow(ctx, `SELECT role_bits FROM memberships WHERE community_id = $1 AND user_id = $2`,
-		communityID, userID).Scan(&bits)
+	err := q.QueryRow(ctx, sql, communityID, userID).Scan(&bits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, ErrNotMember
 	}
@@ -208,10 +226,27 @@ func (s *PGStore) MemberRoleBits(ctx context.Context, communityID, userID int64)
 	return uint64(bits), nil
 }
 
-// CreateChannel implements Store.
-func (s *PGStore) CreateChannel(ctx context.Context, n NewChannel) (*jsrv1.Channel, error) {
+// CreateChannel implements Store. The actor's membership row is read FOR
+// SHARE, which blocks a concurrent UPDATE or DELETE of it until commit; a
+// change committed first is seen instead, because a locking read returns
+// the latest row version even under read committed.
+func (s *PGStore) CreateChannel(ctx context.Context, actorID int64, n NewChannel) (*jsrv1.Channel, error) {
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("create channel begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	bits, err := memberRoleBits(ctx, tx, n.CommunityID, actorID, true)
+	if err != nil {
+		return nil, err
+	}
+	if !CanManageChannels(bits) {
+		return nil, ErrForbidden
+	}
+
 	var position int16
-	err := s.db.QueryRow(ctx, `INSERT INTO channels (id, community_id, name, topic, kind, slowmode_sec, position)
+	err = tx.QueryRow(ctx, `INSERT INTO channels (id, community_id, name, topic, kind, slowmode_sec, position)
 VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $7::smallint > 0 THEN $7::smallint ELSE
 	(SELECT LEAST(COALESCE(MAX(position) + 1, 0), 32767)::smallint FROM channels WHERE community_id = $2) END)
 RETURNING position`,
@@ -222,6 +257,9 @@ RETURNING position`,
 			return nil, ErrNotFound
 		}
 		return nil, fmt.Errorf("insert channel: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("create channel commit: %w", err)
 	}
 	return &jsrv1.Channel{
 		Id:          n.ID,
@@ -234,9 +272,24 @@ RETURNING position`,
 	}, nil
 }
 
-// Members implements Store.
-func (s *PGStore) Members(ctx context.Context, communityID int64, limit int) ([]*jsrv1.CommunityMember, error) {
-	rows, err := s.db.Query(ctx, `SELECT u.id, u.handle, u.display_name, COALESCE(u.avatar_key, ''), u.verified_badge, m.role_bits
+// Members implements Store. The permission check and the listing share one
+// repeatable-read snapshot.
+func (s *PGStore) Members(ctx context.Context, actorID, communityID int64, limit int) ([]*jsrv1.CommunityMember, error) {
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("members begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	bits, err := memberRoleBits(ctx, tx, communityID, actorID, false)
+	if err != nil {
+		return nil, err
+	}
+	if !rbac.Has(bits, rbac.PermRead) {
+		return nil, ErrForbidden
+	}
+
+	rows, err := tx.Query(ctx, `SELECT u.id, u.handle, u.display_name, COALESCE(u.avatar_key, ''), u.verified_badge, m.role_bits
 FROM memberships m
 JOIN users u ON u.id = m.user_id
 WHERE m.community_id = $1
@@ -262,6 +315,10 @@ LIMIT $2`, communityID, limit)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("members rows: %w", err)
+	}
+	rows.Close()
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("members commit: %w", err)
 	}
 	return out, nil
 }

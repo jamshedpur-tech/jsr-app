@@ -156,34 +156,49 @@ func TestPGStoreLive(t *testing.T) {
 		}
 	})
 
-	t.Run("readable channels", func(t *testing.T) {
-		got, err := s.ReadableChannels(ctx, 7, []int64{101, 102, 201, 999})
-		if err != nil || len(got) != 2 || !contains(got, 101) || !contains(got, 102) {
-			t.Fatalf("member: %v %v", got, err)
+	limits := PageLimits{Messages: PageSize, Bytes: MaxPageBytes}
+
+	t.Run("sync permissions", func(t *testing.T) {
+		if _, err := s.Sync(ctx, 7, []Cursor{{101, 0}, {102, 0}}, limits); err != nil {
+			t.Fatalf("member: %v", err)
 		}
-		for _, user := range []int64{8, 9} {
-			if got, err := s.ReadableChannels(ctx, user, []int64{101, 102}); err != nil || len(got) != 0 {
-				t.Fatalf("user %d: %v %v", user, got, err)
+		for _, tc := range []struct {
+			user    int64
+			cursors []Cursor
+		}{
+			{7, []Cursor{{101, 0}, {201, 0}}}, // another community's channel
+			{7, []Cursor{{999, 0}}},           // unknown channel
+			{8, []Cursor{{101, 0}}},           // member without PermRead
+			{9, []Cursor{{101, 0}}},           // no membership
+		} {
+			if pages, err := s.Sync(ctx, tc.user, tc.cursors, limits); !errors.Is(err, ErrForbidden) || pages != nil {
+				t.Fatalf("user %d %v: %v %v, want ErrForbidden", tc.user, tc.cursors, pages, err)
 			}
 		}
 	})
 
-	t.Run("messages after", func(t *testing.T) {
-		out, err := s.MessagesAfter(ctx, 7, []Cursor{{102, 0}, {101, 0}, {103, 0}}, PageSize+1)
+	t.Run("sync pages", func(t *testing.T) {
+		pages, err := s.Sync(ctx, 7, []Cursor{{102, 0}, {101, 0}, {103, 0}}, limits)
 		if err != nil {
 			t.Fatal(err)
 		}
-		page := out[102]
-		if len(page) != PageSize+1 {
-			t.Fatalf("#general page %d", len(page))
+		if len(pages) != 3 || pages[0].GetChannelId() != 102 || pages[1].GetChannelId() != 101 || pages[2].GetChannelId() != 103 {
+			t.Fatalf("pages not in cursor order: %v", pages)
+		}
+		page := pages[0].GetMessages()
+		if len(page) != PageSize || !pages[0].GetHasMore() {
+			t.Fatalf("#general page %d has_more=%v", len(page), pages[0].GetHasMore())
 		}
 		for i, m := range page {
 			if m.GetId() != ids[i] || m.GetChannelId() != 102 {
 				t.Fatalf("message %d id %d, want %d ascending", i, m.GetId(), ids[i])
 			}
 		}
-		if len(out[101]) != 1 || out[101][0].GetAuthorHandle() != "jsr_system" || len(out[103]) != 0 {
-			t.Fatalf("other channels %v", out)
+		if w := pages[1]; len(w.GetMessages()) != 1 || w.GetHasMore() || w.GetMessages()[0].GetAuthorHandle() != "jsr_system" {
+			t.Fatalf("#welcome %v", w)
+		}
+		if len(pages[2].GetMessages()) != 0 || pages[2].GetHasMore() {
+			t.Fatalf("empty channel %v", pages[2])
 		}
 
 		m := page[2]
@@ -210,18 +225,86 @@ func TestPGStoreLive(t *testing.T) {
 			t.Fatalf("tombstone %v", tomb)
 		}
 
-		out, err = s.MessagesAfter(ctx, 7, []Cursor{{102, ids[100]}}, PageSize+1)
-		if err != nil || len(out[102]) != 4 || out[102][0].GetId() != ids[101] || out[102][0].GetAuthorHandle() != "dev" {
-			t.Fatalf("resume: %v %v", out[102], err)
+		pages, err = s.Sync(ctx, 7, []Cursor{{102, ids[99]}}, limits)
+		if err != nil || len(pages[0].GetMessages()) != 5 || pages[0].GetHasMore() ||
+			pages[0].GetMessages()[0].GetId() != ids[100] || pages[0].GetMessages()[0].GetAuthorHandle() != "dev" {
+			t.Fatalf("resume: %v %v", pages, err)
+		}
+
+		// A byte budget smaller than one message still makes progress.
+		pages, err = s.Sync(ctx, 7, []Cursor{{102, 0}, {101, 0}}, PageLimits{Messages: PageSize, Bytes: 1})
+		if err != nil || len(pages[0].GetMessages()) != 1 || !pages[0].GetHasMore() ||
+			len(pages[1].GetMessages()) != 1 || pages[1].GetHasMore() {
+			t.Fatalf("byte budget: %v %v", pages, err)
+		}
+	})
+
+	// Regression for the authorization/read race: revoke the caller's
+	// membership and post a new message after the permission check but
+	// before the page is read. The sync must answer from the snapshot it
+	// authorized against, and the next sync must be forbidden.
+	t.Run("sync snapshot survives revocation", func(t *testing.T) {
+		late, err := gen.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hooked := NewPGStore(&hookDB{pool: pool, beforeSecond: func() {
+			mustExec(t, pool, `UPDATE memberships SET role_bits = 0 WHERE community_id = 10 AND user_id = 7`)
+			mustExec(t, pool, `INSERT INTO messages (id, channel_id, author_id, client_nonce, body)
+				VALUES ($1, 102, 1, '00000000-0000-4000-8000-0000000000ff', 'after revocation')`, late)
+		}})
+		pages, err := hooked.Sync(ctx, 7, []Cursor{{102, ids[99]}}, limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range pages[0].GetMessages() {
+			if m.GetId() == late || m.GetBody() == "after revocation" {
+				t.Fatal("sync returned a message written after the caller's membership was revoked")
+			}
+		}
+		if len(pages[0].GetMessages()) != 5 {
+			t.Fatalf("snapshot page %d messages, want 5", len(pages[0].GetMessages()))
+		}
+		if _, err := s.Sync(ctx, 7, []Cursor{{102, ids[99]}}, limits); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("after revocation: %v, want ErrForbidden", err)
 		}
 	})
 }
 
-func contains(s []int64, v int64) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
+// hookDB runs beforeSecond just before the second statement of each
+// transaction, from another connection, to inject a concurrent write.
+type hookDB struct {
+	pool         *pgxpool.Pool
+	beforeSecond func()
+}
+
+func (h *hookDB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := h.pool.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
 	}
-	return false
+	return &hookTx{Tx: tx, hook: h.beforeSecond}, nil
+}
+
+type hookTx struct {
+	pgx.Tx
+	stmts int
+	hook  func()
+}
+
+func (t *hookTx) before() {
+	t.stmts++
+	if t.stmts == 2 && t.hook != nil {
+		t.hook()
+	}
+}
+
+func (t *hookTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	t.before()
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+func (t *hookTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	t.before()
+	return t.Tx.QueryRow(ctx, sql, args...)
 }

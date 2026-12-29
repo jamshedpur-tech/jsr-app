@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	gosync "sync"
 	"testing"
 	"time"
@@ -35,9 +37,9 @@ type fakeStore struct {
 	bootstrap *jsrv1.BootstrapResponse
 	bootErr   error
 
-	readableCalls [][]int64
-	afterCalls    [][]Cursor
-	afterLimits   []int
+	syncCalls  [][]Cursor
+	syncLimits []PageLimits
+	reads      int // Sync calls that passed the permission check
 }
 
 func newFakeStore() *fakeStore {
@@ -55,9 +57,18 @@ func (f *fakeStore) grant(user int64, channels ...int64) {
 
 // fill gives channel n messages with IDs base+1 ... base+n.
 func (f *fakeStore) fill(channel int64, base int64, n int) {
+	f.fillBody(channel, base, n, "")
+}
+
+// fillBody is fill with a fixed body; an empty body numbers the messages.
+func (f *fakeStore) fillBody(channel int64, base int64, n int, body string) {
 	for i := 1; i <= n; i++ {
+		b := body
+		if b == "" {
+			b = "msg " + strconv.Itoa(i)
+		}
 		f.messages[channel] = append(f.messages[channel], &jsrv1.Message{
-			Id: base + int64(i), ChannelId: channel, AuthorId: 1, Body: "msg " + strconv.Itoa(i),
+			Id: base + int64(i), ChannelId: channel, AuthorId: 1, Body: b,
 		})
 	}
 }
@@ -69,33 +80,30 @@ func (f *fakeStore) Bootstrap(context.Context, int64) (*jsrv1.BootstrapResponse,
 	return proto.Clone(f.bootstrap).(*jsrv1.BootstrapResponse), nil
 }
 
-func (f *fakeStore) ReadableChannels(_ context.Context, userID int64, ids []int64) ([]int64, error) {
+// Sync mirrors PGStore.Sync: check every channel, then feed up to
+// limits.Messages+1 rows per cursor to the shared pager.
+func (f *fakeStore) Sync(_ context.Context, userID int64, cursors []Cursor, limits PageLimits) ([]*jsrv1.SyncChannelMessages, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.readableCalls = append(f.readableCalls, ids)
-	var out []int64
-	for _, id := range ids {
-		if f.readable[userID][id] {
-			out = append(out, id)
+	f.syncCalls = append(f.syncCalls, cursors)
+	f.syncLimits = append(f.syncLimits, limits)
+	for _, c := range cursors {
+		if !f.readable[userID][c.ChannelID] {
+			return nil, ErrForbidden
 		}
 	}
-	return out, nil
-}
-
-func (f *fakeStore) MessagesAfter(_ context.Context, _ int64, cursors []Cursor, limit int) (map[int64][]*jsrv1.Message, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.afterCalls = append(f.afterCalls, cursors)
-	f.afterLimits = append(f.afterLimits, limit)
-	out := map[int64][]*jsrv1.Message{}
+	f.reads++
+	p, pages := newPager(cursors, limits)
 	for _, c := range cursors {
+		n := 0
 		for _, m := range f.messages[c.ChannelID] {
-			if m.GetId() > c.LastSeenID && len(out[c.ChannelID]) < limit {
-				out[c.ChannelID] = append(out[c.ChannelID], m)
+			if m.GetId() > c.LastSeenID && n <= limits.Messages {
+				p.add(m)
+				n++
 			}
 		}
 	}
-	return out, nil
+	return pages, nil
 }
 
 // ---------------------------------------------------------------------------
@@ -196,8 +204,8 @@ func TestSyncRejectsNonMemberChannel(t *testing.T) {
 			t.Errorf("%s: forbidden response leaked messages", name)
 		}
 	}
-	if len(store.afterCalls) != 0 {
-		t.Fatalf("messages were read for a forbidden request: %v", store.afterCalls)
+	if store.reads != 0 {
+		t.Fatalf("messages were read for %d forbidden requests", store.reads)
 	}
 
 	// The same channels are readable by a user who is a member.
@@ -217,8 +225,8 @@ func TestSyncCapsAt100WithHasMore(t *testing.T) {
 	mux := newMux(store)
 
 	resp := decodeSync(t, do(t, mux, http.MethodPost, "/v1/sync", 7, syncReq(101, 0, 102, 0, 103, 9005)))
-	if got := store.afterLimits[0]; got != PageSize+1 {
-		t.Fatalf("store limit %d, want %d (one extra row detects has_more)", got, PageSize+1)
+	if got := store.syncLimits[0]; got != (PageLimits{Messages: PageSize, Bytes: MaxPageBytes}) {
+		t.Fatalf("store limits %+v", got)
 	}
 	if resp.GetServerTimeMs() != fixedNow.UnixMilli() {
 		t.Fatalf("server_time_ms %d", resp.GetServerTimeMs())
@@ -272,12 +280,7 @@ func TestSyncValidation(t *testing.T) {
 	store.grant(7, 101)
 	mux := newMux(store)
 
-	tooMany := &jsrv1.SyncRequest{}
-	for i := range MaxCursors + 1 {
-		tooMany.Cursors = append(tooMany.Cursors, &jsrv1.SyncChannelCursor{ChannelId: int64(i + 1)})
-	}
 	for name, req := range map[string]*jsrv1.SyncRequest{
-		"too many":      tooMany,
 		"zero channel":  syncReq(0, 0),
 		"negative seen": syncReq(101, -1),
 	} {
@@ -292,9 +295,164 @@ func TestSyncValidation(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("malformed body: status %d", rec.Code)
 	}
-	if len(store.readableCalls) != 0 {
+	if len(store.syncCalls) != 0 {
 		t.Fatal("invalid request reached the store")
 	}
+}
+
+// cursorBatch returns a request for channels first, first+1, ... with n
+// cursors in total.
+func cursorBatch(first int64, n int) *jsrv1.SyncRequest {
+	req := &jsrv1.SyncRequest{}
+	for i := range n {
+		req.Cursors = append(req.Cursors, &jsrv1.SyncChannelCursor{ChannelId: first + int64(i)})
+	}
+	return req
+}
+
+func TestSyncRejectsOversizedBatch(t *testing.T) {
+	if MaxCursors != 50 {
+		t.Fatalf("MaxCursors = %d, want 50", MaxCursors)
+	}
+	store := newFakeStore()
+	for ch := int64(1); ch <= 2000; ch++ {
+		store.grant(7, ch)
+	}
+	mux := newMux(store)
+
+	dupes := cursorBatch(1, MaxCursors)
+	dupes.Cursors = append(dupes.Cursors, &jsrv1.SyncChannelCursor{ChannelId: 1})
+	for name, req := range map[string]*jsrv1.SyncRequest{
+		"one over":                cursorBatch(1, MaxCursors+1),
+		"old 1000 limit":          cursorBatch(1, 1000),
+		"duplicates count toward": dupes,
+	} {
+		rec := do(t, mux, http.MethodPost, "/v1/sync", 7, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status %d, want 400", name, rec.Code)
+		}
+		var body struct{ Code, Message string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil || body.Code != "invalid_argument" ||
+			!strings.Contains(body.Message, "50") {
+			t.Fatalf("%s: error body %s (err %v)", name, rec.Body.String(), err)
+		}
+	}
+	if len(store.syncCalls) != 0 {
+		t.Fatalf("oversized batch reached the store %d times", len(store.syncCalls))
+	}
+
+	resp := decodeSync(t, do(t, mux, http.MethodPost, "/v1/sync", 7, cursorBatch(1, MaxCursors)))
+	if len(resp.GetChannels()) != MaxCursors {
+		t.Fatalf("full batch: %d pages, want %d", len(resp.GetChannels()), MaxCursors)
+	}
+}
+
+// TestSyncWorstCaseResponseBudget fills a maximal batch with maximal
+// messages: 4,000 four-byte runes, more than a page of them per channel.
+// The response must stay a small fraction of core-api's 256 MiB limit while
+// every channel still makes progress and can be drained by continuation.
+func TestSyncWorstCaseResponseBudget(t *testing.T) {
+	const (
+		perChannel   = PageSize + 1
+		maxBodyBytes = 4000 * 4
+		containerCap = 256 << 20
+	)
+	body := strings.Repeat("🔥", 4000) // shared by every message
+	store := newFakeStore()
+	req := cursorBatch(1, MaxCursors)
+	for ch := int64(1); ch <= MaxCursors; ch++ {
+		store.grant(7, ch)
+		store.fillBody(ch, ch*1000, perChannel, body)
+	}
+	mux := newMux(store)
+
+	rec := do(t, mux, http.MethodPost, "/v1/sync", 7, req)
+	resp := decodeSync(t, rec)
+	maxMessage := proto.Size(store.messages[1][0])
+	if maxMessage < maxBodyBytes {
+		t.Fatalf("test message is %d bytes, want at least %d", maxMessage, maxBodyBytes)
+	}
+	bound := MaxCursors * (MaxPageBytes + maxMessage + 64)
+	if size := proto.Size(resp); size > bound || size > containerCap/16 {
+		t.Fatalf("worst-case response %d bytes, want <= %d and <= %d", size, bound, containerCap/16)
+	}
+	if rec.Body.Len() > bound {
+		t.Fatalf("encoded body %d bytes, want <= %d", rec.Body.Len(), bound)
+	}
+	wantPage := MaxPageBytes / maxMessage
+	for _, page := range resp.GetChannels() {
+		n := len(page.GetMessages())
+		if n == 0 || n > wantPage || !page.GetHasMore() {
+			t.Fatalf("channel %d: %d messages has_more=%v, want 1..%d with has_more",
+				page.GetChannelId(), n, page.GetHasMore(), wantPage)
+		}
+	}
+
+	// Continuation: resume from the last returned ID until has_more clears.
+	cursor, seen := int64(0), 0
+	for range perChannel {
+		page := decodeSync(t, do(t, mux, http.MethodPost, "/v1/sync", 7, syncReq(1, cursor))).GetChannels()[0]
+		for _, m := range page.GetMessages() {
+			if m.GetId() != 1000+int64(seen)+1 {
+				t.Fatalf("message %d after %d seen: gap or repeat", m.GetId(), seen)
+			}
+			seen++
+			cursor = m.GetId()
+		}
+		if !page.GetHasMore() {
+			break
+		}
+	}
+	if seen != perChannel {
+		t.Fatalf("continuation delivered %d of %d messages", seen, perChannel)
+	}
+}
+
+func TestPager(t *testing.T) {
+	msg := func(ch, id int64, body string) *jsrv1.Message {
+		return &jsrv1.Message{Id: id, ChannelId: ch, Body: body}
+	}
+	t.Run("count cap", func(t *testing.T) {
+		p, pages := newPager([]Cursor{{ChannelID: 1}, {ChannelID: 2}}, PageLimits{Messages: 2, Bytes: 1 << 20})
+		for id := int64(1); id <= 3; id++ {
+			p.add(msg(1, id, "x"))
+		}
+		p.add(msg(2, 1, "x"))
+		if len(pages[0].GetMessages()) != 2 || !pages[0].GetHasMore() {
+			t.Fatalf("channel 1 %v", pages[0])
+		}
+		if len(pages[1].GetMessages()) != 1 || pages[1].GetHasMore() {
+			t.Fatalf("channel 2 %v", pages[1])
+		}
+	})
+	t.Run("byte budget", func(t *testing.T) {
+		big := strings.Repeat("a", 100)
+		size := proto.Size(msg(1, 1, big))
+		p, pages := newPager([]Cursor{{ChannelID: 1}}, PageLimits{Messages: 100, Bytes: 2*size + size/2})
+		for id := int64(1); id <= 5; id++ {
+			if kept := p.add(msg(1, id, big)); kept != (id <= 2) {
+				t.Fatalf("message %d kept=%v", id, kept)
+			}
+		}
+		if len(pages[0].GetMessages()) != 2 || !pages[0].GetHasMore() {
+			t.Fatalf("page %v", pages[0])
+		}
+	})
+	t.Run("first message always fits", func(t *testing.T) {
+		p, pages := newPager([]Cursor{{ChannelID: 1}}, PageLimits{Messages: 100, Bytes: 1})
+		if !p.add(msg(1, 1, "larger than the budget")) || p.add(msg(1, 2, "x")) {
+			t.Fatal("oversized first message must be kept and stop the page")
+		}
+		if len(pages[0].GetMessages()) != 1 || !pages[0].GetHasMore() {
+			t.Fatalf("page %v", pages[0])
+		}
+	})
+	t.Run("unknown channel", func(t *testing.T) {
+		p, pages := newPager([]Cursor{{ChannelID: 1}}, PageLimits{Messages: 1, Bytes: 1 << 20})
+		if p.add(msg(9, 1, "x")) || len(pages[0].GetMessages()) != 0 || pages[0].GetHasMore() {
+			t.Fatalf("message for an unrequested channel was paged: %v", pages[0])
+		}
+	})
 }
 
 func TestSyncMergesDuplicateCursors(t *testing.T) {
@@ -307,7 +465,7 @@ func TestSyncMergesDuplicateCursors(t *testing.T) {
 		t.Fatalf("channels %d, want duplicates merged", len(resp.GetChannels()))
 	}
 	assertPage(t, resp.GetChannels()[0], 101, 4, 7, false)
-	if got := store.afterCalls[0]; len(got) != 1 || got[0] != (Cursor{101, 3}) {
+	if got := store.syncCalls[0]; len(got) != 1 || got[0] != (Cursor{101, 3}) {
 		t.Fatalf("store cursors %v", got)
 	}
 }
@@ -318,7 +476,7 @@ func TestSyncEmptyRequest(t *testing.T) {
 	if len(resp.GetChannels()) != 0 || resp.GetServerTimeMs() != fixedNow.UnixMilli() {
 		t.Fatalf("response %v", resp)
 	}
-	if len(store.readableCalls)+len(store.afterCalls) != 0 {
+	if len(store.syncCalls) != 0 {
 		t.Fatal("empty request hit the store")
 	}
 }
@@ -439,7 +597,7 @@ func TestRoutesRequireAuth(t *testing.T) {
 	if rec := do(t, mux, http.MethodPost, "/v1/sync", 0, syncReq(101, 0)); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("sync: status %d", rec.Code)
 	}
-	if len(store.readableCalls) != 0 {
+	if len(store.syncCalls) != 0 {
 		t.Fatal("unauthenticated sync reached the store")
 	}
 }

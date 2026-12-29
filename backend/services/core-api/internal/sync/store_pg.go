@@ -23,10 +23,10 @@ import (
 // counts at the cap as "999+".
 const UnreadCountCap = 1000
 
-// DB is the subset of *pgxpool.Pool used by PGStore.
+// DB is the subset of *pgxpool.Pool used by PGStore. Every read runs in a
+// transaction so it sees one snapshot.
 type DB interface {
 	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
 // PGStore implements Store on PostgreSQL.
@@ -159,28 +159,13 @@ ORDER BY m.joined_at, ch.community_id, ch.position, ch.id`, userID, permRead, Un
 	return out, nil
 }
 
-// ReadableChannels implements Store.
-func (s *PGStore) ReadableChannels(ctx context.Context, userID int64, channelIDs []int64) ([]int64, error) {
-	rows, err := s.db.Query(ctx, `SELECT ch.id
-FROM channels ch
-JOIN memberships m ON m.community_id = ch.community_id AND m.user_id = $1
-WHERE ch.id = ANY($2::bigint[]) AND (m.role_bits & $3) = $3`, userID, channelIDs, permRead)
-	if err != nil {
-		return nil, fmt.Errorf("readable channels: %w", err)
-	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return nil, fmt.Errorf("readable channels scan: %w", err)
-	}
-	return ids, nil
-}
-
-// MessagesAfter implements Store. One LATERAL query pages every channel and a
-// second query aggregates reactions for the returned live messages.
-func (s *PGStore) MessagesAfter(ctx context.Context, userID int64, cursors []Cursor, limit int) (map[int64][]*jsrv1.Message, error) {
-	out := make(map[int64][]*jsrv1.Message, len(cursors))
-	if len(cursors) == 0 || limit <= 0 {
-		return out, nil
+// Sync implements Store. The permission check, the message page and the
+// reactions share one repeatable-read snapshot, so a membership revoked
+// after the check cannot expose messages written after the revocation.
+func (s *PGStore) Sync(ctx context.Context, userID int64, cursors []Cursor, limits PageLimits) ([]*jsrv1.SyncChannelMessages, error) {
+	p, pages := newPager(cursors, limits)
+	if len(cursors) == 0 || limits.Messages <= 0 {
+		return pages, nil
 	}
 	chans := make([]int64, len(cursors))
 	after := make([]int64, len(cursors))
@@ -188,11 +173,48 @@ func (s *PGStore) MessagesAfter(ctx context.Context, userID int64, cursors []Cur
 		chans[i], after[i] = c.ChannelID, c.LastSeenID
 	}
 
-	rows, err := s.db.Query(ctx, `SELECT m.id, m.channel_id, m.author_id,
+	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, fmt.Errorf("sync begin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var readable int
+	if err := tx.QueryRow(ctx, `SELECT count(*)
+FROM channels ch
+JOIN memberships m ON m.community_id = ch.community_id AND m.user_id = $1
+WHERE ch.id = ANY($2::bigint[]) AND (m.role_bits & $3) = $3`, userID, chans, permRead).Scan(&readable); err != nil {
+		return nil, fmt.Errorf("sync readable channels: %w", err)
+	}
+	if readable != len(chans) { // cursor channel IDs are unique
+		return nil, ErrForbidden
+	}
+
+	live, err := pageMessages(ctx, tx, p, chans, after, limits.Messages+1)
+	if err != nil {
+		return nil, err
+	}
+	if err := addReactions(ctx, tx, userID, live); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("sync commit: %w", err)
+	}
+	return pages, nil
+}
+
+type messageKey struct{ channel, message int64 }
+
+// pageMessages fetches up to limit messages per cursor (one more than the
+// page size, so the pager can detect has_more) and feeds them to p in
+// cursor order. Rows the pager drops are not retained. It returns the kept
+// live messages for reaction hydration.
+func pageMessages(ctx context.Context, tx pgx.Tx, p *pager, chans, after []int64, limit int) (map[messageKey]*jsrv1.Message, error) {
+	rows, err := tx.Query(ctx, `SELECT m.id, m.channel_id, m.author_id,
 	COALESCE(u.handle, ''), COALESCE(u.display_name, ''), COALESCE(u.avatar_key, ''), COALESCE(u.verified_badge, 0),
 	m.client_nonce::text, m.body, COALESCE(m.reply_to_id, 0), m.attachments, m.mentions, m.edited_at,
 	m.deleted_at IS NOT NULL
-FROM unnest($1::bigint[], $2::bigint[]) AS cur(channel_id, last_seen_id)
+FROM unnest($1::bigint[], $2::bigint[]) WITH ORDINALITY AS cur(channel_id, last_seen_id, ord)
 CROSS JOIN LATERAL (
 	SELECT * FROM messages x
 	WHERE x.channel_id = cur.channel_id AND x.id > cur.last_seen_id
@@ -200,14 +222,13 @@ CROSS JOIN LATERAL (
 	LIMIT $3
 ) m
 LEFT JOIN users u ON u.id = m.author_id
-ORDER BY m.channel_id, m.id`, chans, after, limit)
+ORDER BY cur.ord, m.id`, chans, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("messages after: %w", err)
 	}
 	defer rows.Close()
 
-	type key struct{ channel, message int64 }
-	live := make(map[key]*jsrv1.Message)
+	live := make(map[messageKey]*jsrv1.Message)
 	for rows.Next() {
 		var (
 			m           jsrv1.Message
@@ -231,52 +252,56 @@ ORDER BY m.channel_id, m.id`, chans, after, limit)
 		} else {
 			m.Mentions = mentions
 			m.Attachments = decodeAttachments(attachments)
-			live[key{m.ChannelId, m.Id}] = &m
 		}
-		out[m.ChannelId] = append(out[m.ChannelId], &m)
+		if p.add(&m) && !m.Deleted {
+			live[messageKey{m.ChannelId, m.Id}] = &m
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("messages rows: %w", err)
 	}
-	rows.Close()
-	if len(live) == 0 {
-		return out, nil
-	}
+	return live, nil
+}
 
-	rChans := make([]int64, 0, len(live))
-	rMsgs := make([]int64, 0, len(live))
-	for k := range live {
-		rChans = append(rChans, k.channel)
-		rMsgs = append(rMsgs, k.message)
+// addReactions aggregates reactions onto the live messages.
+func addReactions(ctx context.Context, tx pgx.Tx, userID int64, live map[messageKey]*jsrv1.Message) error {
+	if len(live) == 0 {
+		return nil
 	}
-	rrows, err := s.db.Query(ctx, `SELECT r.channel_id, r.message_id, r.emoji, count(*), bool_or(r.user_id = $3)
+	chans := make([]int64, 0, len(live))
+	msgs := make([]int64, 0, len(live))
+	for k := range live {
+		chans = append(chans, k.channel)
+		msgs = append(msgs, k.message)
+	}
+	rows, err := tx.Query(ctx, `SELECT r.channel_id, r.message_id, r.emoji, count(*), bool_or(r.user_id = $3)
 FROM message_reactions r
 JOIN unnest($1::bigint[], $2::bigint[]) AS k(channel_id, message_id)
   ON r.channel_id = k.channel_id AND r.message_id = k.message_id
 GROUP BY r.channel_id, r.message_id, r.emoji
-ORDER BY r.channel_id, r.message_id, min(r.created_at), r.emoji`, rChans, rMsgs, userID)
+ORDER BY r.channel_id, r.message_id, min(r.created_at), r.emoji`, chans, msgs, userID)
 	if err != nil {
-		return nil, fmt.Errorf("reactions: %w", err)
+		return fmt.Errorf("reactions: %w", err)
 	}
-	defer rrows.Close()
-	for rrows.Next() {
+	defer rows.Close()
+	for rows.Next() {
 		var (
-			k     key
+			k     messageKey
 			rc    jsrv1.ReactionCount
 			count int64
 		)
-		if err := rrows.Scan(&k.channel, &k.message, &rc.Emoji, &count, &rc.ReactedByMe); err != nil {
-			return nil, fmt.Errorf("reactions scan: %w", err)
+		if err := rows.Scan(&k.channel, &k.message, &rc.Emoji, &count, &rc.ReactedByMe); err != nil {
+			return fmt.Errorf("reactions scan: %w", err)
 		}
 		rc.Count = clampUint32(count)
 		if m := live[k]; m != nil {
 			m.Reactions = append(m.Reactions, &rc)
 		}
 	}
-	if err := rrows.Err(); err != nil {
-		return nil, fmt.Errorf("reactions rows: %w", err)
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("reactions rows: %w", err)
 	}
-	return out, nil
+	return nil
 }
 
 var attachmentJSON = protojson.UnmarshalOptions{DiscardUnknown: true}

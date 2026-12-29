@@ -184,14 +184,28 @@ func TestPGStoreLive(t *testing.T) {
 	})
 
 	t.Run("create channel", func(t *testing.T) {
-		ch, err := s.CreateChannel(ctx, NewChannel{ID: 600, CommunityID: 10, Name: "events", Kind: int16(rbac.ChannelKindAnnouncement), SlowmodeSec: 30})
+		// User 8 joined community 10 as a plain member; user 7 never did.
+		if _, err := s.CreateChannel(ctx, 8, NewChannel{ID: 600, CommunityID: 10, Name: "events"}); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("member: %v, want ErrForbidden", err)
+		}
+		if _, err := s.CreateChannel(ctx, 7, NewChannel{ID: 600, CommunityID: 10, Name: "events"}); !errors.Is(err, ErrNotMember) {
+			t.Fatalf("non-member: %v, want ErrNotMember", err)
+		}
+		if _, err := s.CreateChannel(ctx, 8, NewChannel{ID: 602, CommunityID: 999, Name: "x"}); !errors.Is(err, ErrNotMember) {
+			t.Fatalf("unknown community: %v, want ErrNotMember", err)
+		}
+		assertNoChannel(t, pool, 600, 602)
+
+		mustExec(t, pool, `UPDATE memberships SET role_bits = $1 WHERE community_id = 10 AND user_id = 8`,
+			int64(rbac.RoleMember|rbac.PermManageChans))
+		ch, err := s.CreateChannel(ctx, 8, NewChannel{ID: 600, CommunityID: 10, Name: "events", Kind: int16(rbac.ChannelKindAnnouncement), SlowmodeSec: 30})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if ch.GetPosition() != 8 || ch.GetKind() != jsrv1.ChannelKind_CHANNEL_KIND_ANNOUNCEMENT || ch.GetSlowmodeSec() != 30 {
 			t.Fatalf("appended channel %v", ch)
 		}
-		ch, err = s.CreateChannel(ctx, NewChannel{ID: 601, CommunityID: 10, Name: "voice", Kind: int16(rbac.ChannelKindVoice), Position: 3})
+		ch, err = s.CreateChannel(ctx, 8, NewChannel{ID: 601, CommunityID: 10, Name: "voice", Kind: int16(rbac.ChannelKindVoice), Position: 3})
 		if err != nil || ch.GetPosition() != 3 {
 			t.Fatalf("explicit position %v %v", ch, err)
 		}
@@ -200,13 +214,48 @@ func TestPGStoreLive(t *testing.T) {
 		if kind != 2 {
 			t.Fatalf("stored kind %d", kind)
 		}
-		if _, err := s.CreateChannel(ctx, NewChannel{ID: 602, CommunityID: 999, Name: "x"}); !errors.Is(err, ErrNotFound) {
-			t.Fatalf("unknown community: %v", err)
+	})
+
+	// Regression for the authorization/write race: a demotion that is in
+	// flight when CreateChannel starts must be honored, not overtaken.
+	t.Run("create channel waits for concurrent revocation", func(t *testing.T) {
+		demote, err := pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer func() { _ = demote.Rollback(ctx) }()
+		if _, err := demote.Exec(ctx, `UPDATE memberships SET role_bits = $1 WHERE community_id = 10 AND user_id = 8`,
+			int64(rbac.RoleMember)); err != nil {
+			t.Fatal(err)
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			_, err := s.CreateChannel(ctx, 8, NewChannel{ID: 610, CommunityID: 10, Name: "late"})
+			done <- err
+		}()
+		var result error
+		select {
+		case result = <-done:
+			t.Fatalf("CreateChannel finished (%v) while the demotion was uncommitted; it must wait on the membership row", result)
+		case <-waitForLockWaiter(t, pool):
+		}
+		if err := demote.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case result = <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("CreateChannel still blocked after the demotion committed")
+		}
+		if !errors.Is(result, ErrForbidden) {
+			t.Fatalf("after concurrent demotion: %v, want ErrForbidden", result)
+		}
+		assertNoChannel(t, pool, 610)
 	})
 
 	t.Run("members", func(t *testing.T) {
-		list, err := s.Members(ctx, 500, 100)
+		list, err := s.Members(ctx, 8, 500, 100)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -214,8 +263,107 @@ func TestPGStoreLive(t *testing.T) {
 			list[1].GetUserId() != 8 || list[1].GetHandle() != "maker" || list[1].GetRoleBits() != rbac.RoleMember {
 			t.Fatalf("members %v", list)
 		}
-		if list, _ := s.Members(ctx, 500, 1); len(list) != 1 {
+		if list, _ := s.Members(ctx, 7, 500, 1); len(list) != 1 {
 			t.Fatalf("limit ignored: %d", len(list))
 		}
+		if _, err := s.Members(ctx, 7, 10, 100); !errors.Is(err, ErrNotMember) {
+			t.Fatalf("non-member: %v, want ErrNotMember", err)
+		}
+		mustExec(t, pool, `UPDATE memberships SET role_bits = 0 WHERE community_id = 20 AND user_id = 8`)
+		if _, err := s.Members(ctx, 8, 20, 100); !errors.Is(err, ErrForbidden) {
+			t.Fatalf("member without read: %v, want ErrForbidden", err)
+		}
 	})
+
+	// Regression for the authorization/read race: removing the caller and
+	// adding a member between the check and the listing must not change
+	// what this call returns; the next call is refused.
+	t.Run("members snapshot survives revocation", func(t *testing.T) {
+		hooked := NewPGStore(&hookDB{Pool: pool, beforeSecond: func() {
+			mustExec(t, pool, `DELETE FROM memberships WHERE community_id = 500 AND user_id = 8`)
+			mustExec(t, pool, `INSERT INTO users (id, handle, display_name, email) VALUES (9, 'late', 'Late', 'late@example.com')`)
+			mustExec(t, pool, `INSERT INTO memberships (community_id, user_id, role_bits) VALUES (500, 9, $1)`, int64(rbac.RoleMember))
+		}})
+		list, err := hooked.Members(ctx, 8, 500, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 2 || list[0].GetUserId() != 7 || list[1].GetUserId() != 8 {
+			t.Fatalf("members %v, want the snapshot the check authorized", list)
+		}
+		if _, err := s.Members(ctx, 8, 500, 100); !errors.Is(err, ErrNotMember) {
+			t.Fatalf("after removal: %v, want ErrNotMember", err)
+		}
+	})
+}
+
+func assertNoChannel(t *testing.T, pool *pgxpool.Pool, ids ...int64) {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(), `SELECT count(*) FROM channels WHERE id = ANY($1)`, ids).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Fatalf("%d of channels %v exist, want none", n, ids)
+	}
+}
+
+// waitForLockWaiter returns a channel closed once a session in this test
+// database is waiting on a heavyweight lock.
+func waitForLockWaiter(t *testing.T, pool *pgxpool.Pool) <-chan struct{} {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ch := make(chan struct{})
+	go func() {
+		defer cancel()
+		for ctx.Err() == nil {
+			var n int
+			err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n)
+			if err == nil && n > 0 {
+				close(ch)
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}()
+	return ch
+}
+
+// hookDB runs beforeSecond just before the second statement of each
+// transaction, from another connection, to inject a concurrent write.
+type hookDB struct {
+	*pgxpool.Pool
+	beforeSecond func()
+}
+
+func (h *hookDB) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
+	tx, err := h.Pool.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &hookTx{Tx: tx, hook: h.beforeSecond}, nil
+}
+
+type hookTx struct {
+	pgx.Tx
+	stmts int
+	hook  func()
+}
+
+func (t *hookTx) before() {
+	t.stmts++
+	if t.stmts == 2 && t.hook != nil {
+		t.hook()
+	}
+}
+
+func (t *hookTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+	t.before()
+	return t.Tx.Query(ctx, sql, args...)
+}
+
+func (t *hookTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	t.before()
+	return t.Tx.QueryRow(ctx, sql, args...)
 }
