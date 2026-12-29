@@ -12,6 +12,8 @@
 // GET /v1/map/pins, but nothing is written to the outbox and other viewers
 // never see them. Their votes are stored (counted = FALSE) so they see their
 // own vote, but they never change public counters, TTLs or crowd-clear state.
+// A vote they cast before the shadowban stays stored as it was (counted =
+// TRUE) when they change it, so lifting the ban never double-counts.
 package mappins
 
 import (
@@ -29,7 +31,6 @@ import (
 	jsrv1 "github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/httpx"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/natsub"
-	"github.com/jamshedpur-tech/jsr-app/backend/pkg/rbac"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/snowflake"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/outbox"
 )
@@ -159,7 +160,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, uid int64) {
 	resp := &jsrv1.ListMapPinsResponse{
 		Pins:         make([]*jsrv1.MapPin, len(res.Pins)),
 		FullSnapshot: res.Full,
-		NextSinceMs:  res.DBNow.Add(-SyncOverlap).UnixMilli(),
+		NextSinceMs:  nextSinceMs(res),
 		ServerTimeMs: res.DBNow.UnixMilli(),
 	}
 	for i, p := range res.Pins {
@@ -171,6 +172,25 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request, uid int64) {
 	// Viewer-specific (my_vote, own shadowbanned pins): never cache.
 	w.Header().Set("Cache-Control", "private, no-store")
 	h.writeProto(w, r, http.StatusOK, resp)
+}
+
+// nextSinceMs is the cursor for the next delta sync. It normally lags the
+// snapshot by SyncOverlap. When the page was truncated it also stays before
+// the last returned pin: the omitted pins sort after it by (updated_at, id),
+// so their updated_at is >= the last pin's and therefore > the cursor. The
+// overlap re-sends a few pins, which clients dedupe by version. A truncated
+// page whose last pin is older than TombstoneRetention would make the next
+// call a full snapshot again; that needs over MaxListPins live pins untouched
+// for a week, which only moderator TOLL_INFRA pins can be.
+func nextSinceMs(res ListResult) int64 {
+	next := res.DBNow.Add(-SyncOverlap)
+	if res.Truncated && len(res.Pins) > 0 {
+		// UnixMilli truncates, so the cursor is strictly before the pin.
+		if last := res.Pins[len(res.Pins)-1].UpdatedAt.Add(-time.Millisecond); last.Before(next) {
+			next = last
+		}
+	}
+	return next.UnixMilli()
 }
 
 // ---------------------------------------------------------------------------
@@ -205,7 +225,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, uid int64) {
 
 	infra := d.Category == jsrv1.MapPinCategory_MAP_PIN_CATEGORY_TOLL_INFRA
 	if infra && !viewer.Moderator() {
-		forbidden(w, "only map moderators can add infrastructure pins")
+		forbidden(w, msgInfraModeratorOnly)
 		return
 	}
 	starts, expires, err := pinTimes(d.Category, h.now(), d.StartsAtMs, d.EndsAtMs)
@@ -244,10 +264,10 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, uid int64) {
 		h.internal(w, r, "generate pin id", err)
 		return
 	}
+	// The store re-checks the author's shadowban and moderator role and the
+	// channel link inside its transaction; the checks above only fail fast
+	// before a rate token is spent.
 	in := CreateInput{Pin: pin, MaxActive: MaxActivePins}
-	if viewer.Moderator() {
-		in.MaxActive = 0
-	}
 	var emitted bool
 	stored, created, err := h.store.Create(ctx, in, func(p *Pin) ([]outbox.Row, error) {
 		if p.Author.Shadowbanned {
@@ -261,6 +281,14 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, uid int64) {
 	case errors.Is(err, ErrTooManyActive):
 		httpx.WriteError(w, http.StatusTooManyRequests, CodeActivePinLimit,
 			fmt.Sprintf("you can have at most %d active pins; remove one first", MaxActivePins))
+		return
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(w, http.StatusUnauthorized, CodeUnauthenticated, "account not found")
+		return
+	case errors.Is(err, ErrNotModerator):
+		forbidden(w, msgInfraModeratorOnly)
+		return
+	case writeLinkErr(w, err):
 		return
 	case err != nil:
 		h.internal(w, r, "create pin", err)
@@ -277,29 +305,43 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request, uid int64) {
 	h.writeProto(w, r, http.StatusCreated, toProto(stored, true))
 }
 
-// channelLink checks that a pin may link to channelID: the caller must be a
-// member who can read it and the community must be public, because the pin
-// (and the channel ID) is visible city-wide. Non-members always get 404 so the
-// endpoint cannot probe for private channels.
+const msgInfraModeratorOnly = "only map moderators can add infrastructure pins"
+
+// channelLink checks with checkLink that a pin may link to channelID, before
+// a rate token is spent. Store.Create repeats the check in its transaction.
 func (h *Handler) channelLink(w http.ResponseWriter, r *http.Request, channelID, uid int64) (ChannelLink, bool) {
 	link, err := h.store.ChannelLink(r.Context(), channelID, uid)
-	switch {
-	case errors.Is(err, ErrNotFound):
-		notFound(w, "channel not found")
+	if errors.Is(err, ErrNotFound) {
+		err = ErrChannelNotFound
+	}
+	if err == nil {
+		err = checkLink(link)
+	}
+	if writeLinkErr(w, err) {
 		return ChannelLink{}, false
-	case err != nil:
+	}
+	if err != nil {
 		h.internal(w, r, "channel link", err)
 		return ChannelLink{}, false
 	}
-	if !rbac.Has(link.RoleBits, rbac.PermRead) && !rbac.Has(link.RoleBits, rbac.PermAdmin) {
-		forbidden(w, "you cannot read this channel")
-		return ChannelLink{}, false
-	}
-	if !link.Public {
-		badRequest(w, "linked channel must belong to a public community")
-		return ChannelLink{}, false
-	}
 	return link, true
+}
+
+// writeLinkErr writes the response for a channel link error and reports
+// whether err was one. Non-members always get 404 so the endpoint cannot
+// probe for private channels.
+func writeLinkErr(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, ErrChannelNotFound):
+		notFound(w, "channel not found")
+	case errors.Is(err, ErrChannelNoRead):
+		forbidden(w, "you cannot read this channel")
+	case errors.Is(err, ErrChannelNotPublic):
+		badRequest(w, "linked channel must belong to a public community")
+	default:
+		return false
+	}
+	return true
 }
 
 // ---------------------------------------------------------------------------

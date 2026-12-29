@@ -675,6 +675,98 @@ func TestLinkedChannel(t *testing.T) {
 	}
 }
 
+// Regression (PR #51 review): authorization that changes between the
+// handler's pre-checks and the store transaction is enforced by the store, so
+// a stale check can never publish a private channel or a shadowbanned pin.
+func TestCreateRechecksAuthorizationInTransaction(t *testing.T) {
+	linked := func(e *env) *jsrv1.CreateMapPinRequest {
+		req := pinReq(catEvent, "Meetup")
+		req.EndsAtMs = e.clock.Now().Add(2 * time.Hour).UnixMilli()
+		req.LinkedChannelId = chPublic
+		return req
+	}
+	for _, tc := range []struct {
+		name   string
+		uid    int64
+		req    func(e *env) *jsrv1.CreateMapPinRequest
+		change func(s *fakeStore)
+		want   int
+	}{
+		{"community turns private", alice, linked, func(s *fakeStore) {
+			l := s.links[[2]int64{chPublic, alice}]
+			l.Public = false
+			s.links[[2]int64{chPublic, alice}] = l
+		}, http.StatusBadRequest},
+		{"read permission revoked", alice, linked, func(s *fakeStore) {
+			l := s.links[[2]int64{chPublic, alice}]
+			l.RoleBits = rbac.PermSend
+			s.links[[2]int64{chPublic, alice}] = l
+		}, http.StatusForbidden},
+		{"author kicked", alice, linked, func(s *fakeStore) {
+			delete(s.links, [2]int64{chPublic, alice})
+		}, http.StatusNotFound},
+		{"moderator demoted", mod, func(*env) *jsrv1.CreateMapPinRequest { return pinReq(catInfra, "Bridge") }, func(s *fakeStore) {
+			v := s.users[mod]
+			v.PlatformRole = 0
+			s.users[mod] = v
+		}, http.StatusForbidden},
+		{"moderator shadowbanned", mod, func(*env) *jsrv1.CreateMapPinRequest { return pinReq(catInfra, "Bridge") }, func(s *fakeStore) {
+			v := s.users[mod]
+			v.Shadowbanned = true
+			s.users[mod] = v
+		}, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.store.beforeCreate = tc.change
+			w := e.do("POST", "/v1/map/pins", tc.uid, tc.req(e))
+			if w.Code != tc.want || strings.Contains(w.Body.String(), chPublicName) {
+				t.Fatalf("got %d %s, want %d", w.Code, w.Body, tc.want)
+			}
+			if len(e.store.pins) != 0 || len(e.deltas()) != 0 {
+				t.Fatalf("rejected create stored %d pins or wrote outbox rows", len(e.store.pins))
+			}
+		})
+	}
+
+	t.Run("author shadowbanned", func(t *testing.T) {
+		e := newEnv(t)
+		e.store.beforeCreate = func(s *fakeStore) {
+			v := s.users[alice]
+			v.Shadowbanned = true
+			s.users[alice] = v
+		}
+		p := e.create(alice, linked(e), http.StatusCreated)
+		if d := e.deltas(); len(d) != 0 {
+			t.Fatalf("pin by a just-shadowbanned author broadcast: %v", d)
+		}
+		select {
+		case <-e.wake:
+			t.Fatal("relay woken")
+		default:
+		}
+		if got := e.list(bob, 0).Pins; len(got) != 0 || !containsID(e.list(alice, 0).Pins, p.Id) {
+			t.Fatalf("visibility: others %v", ids(got))
+		}
+	})
+
+	t.Run("demoted moderator is capped", func(t *testing.T) {
+		e := newEnvWithLimits(t, &testClock{t: time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)},
+			httpx.Limit{Burst: 100, Interval: time.Millisecond})
+		for range MaxActivePins {
+			e.create(mod, pinReq(catTraffic, "Jam"), http.StatusCreated)
+		}
+		e.store.beforeCreate = func(s *fakeStore) {
+			v := s.users[mod]
+			v.PlatformRole = 0
+			s.users[mod] = v
+		}
+		if w := e.do("POST", "/v1/map/pins", mod, pinReq(catTraffic, "Jam")); w.Code != http.StatusTooManyRequests || errCode(t, w) != CodeActivePinLimit {
+			t.Fatalf("demoted moderator over the cap: %d %s", w.Code, w.Body)
+		}
+	})
+}
+
 // ---------------------------------------------------------------------------
 // Shadowban isolation
 
@@ -735,6 +827,55 @@ func TestShadowbannedVoterIsolation(t *testing.T) {
 	}
 	if got := e.list(bob, 0).Pins[0]; got.ConfirmCount != 0 || got.ClearCount != 0 {
 		t.Fatalf("public counts include shadowbanned vote: %v", got)
+	}
+}
+
+// Regression (PR #51 review): a counted voter who is shadowbanned and then
+// flips must not lose the stored counted flag, or lifting the ban would let
+// the old contribution be counted twice.
+func TestShadowbannedVoterKeepsPreBanVote(t *testing.T) {
+	e := newEnv(t)
+	p := e.create(alice, pinReq(catUtility, "Water cut"), http.StatusCreated)
+	e.vote(bob, p.Id, 1, http.StatusOK)
+	e.deltas()
+	key := [2]int64{p.Id, bob}
+	before := e.stored(p.Id)
+	if before.ConfirmCount != 1 || e.store.votes[key] != (fakeVote{Value: 1, Counted: true}) {
+		t.Fatalf("setup: %+v %+v", before, e.store.votes[key])
+	}
+
+	banned := e.store.users[bob]
+	banned.Shadowbanned = true
+	e.store.users[bob] = banned
+	for range 2 { // repeating the flip changes nothing either
+		res := e.vote(bob, p.Id, -1, http.StatusOK)
+		if res.MyVote != -1 || res.Pin.MyVote != -1 || res.Pin.ConfirmCount != 0 || res.Pin.ClearCount != 1 {
+			t.Fatalf("banned flip as seen by voter: %v", res)
+		}
+		if got := e.store.votes[key]; got != (fakeVote{Value: 1, Counted: true}) {
+			t.Fatalf("banned flip rewrote the counted vote: %+v", got)
+		}
+		if after := e.stored(p.Id); after.ConfirmCount != 1 || after.ClearCount != 0 || after.Version != before.Version {
+			t.Fatalf("banned flip changed public state: %+v", after)
+		}
+	}
+	if res := e.vote(bob, p.Id, 1, http.StatusOK); res.Pin.ConfirmCount != 1 || res.Pin.ClearCount != 0 {
+		t.Fatalf("banned re-vote of the counted value: %v", res)
+	}
+	if d := e.deltas(); len(d) != 0 {
+		t.Fatalf("banned votes wrote outbox rows: %v", d)
+	}
+
+	// Lifting the ban: the next flip moves exactly one vote.
+	banned.Shadowbanned = false
+	e.store.users[bob] = banned
+	res := e.vote(bob, p.Id, -1, http.StatusOK)
+	if res.Pin.ConfirmCount != 0 || res.Pin.ClearCount != 1 {
+		t.Fatalf("unbanned flip: %v", res)
+	}
+	res = e.vote(bob, p.Id, 1, http.StatusOK)
+	if res.Pin.ConfirmCount != 1 || res.Pin.ClearCount != 0 {
+		t.Fatalf("unbanned flip back: %v", res)
 	}
 }
 
@@ -977,6 +1118,74 @@ func TestListDeltaSync(t *testing.T) {
 	}
 	if w := e.do("GET", "/v1/map/pins", carol, nil); w.Code != http.StatusOK {
 		t.Fatalf("no since: %d", w.Code)
+	}
+}
+
+// Regression (PR #51 review): when more than MaxListPins pins match, the
+// cursor must not jump past the omitted pins, in delta and full mode.
+func TestListTruncatedPageResumes(t *testing.T) {
+	e := newEnv(t)
+	now := e.clock.Now()
+	base := now.Add(-time.Hour)
+	const n = MaxListPins + 7
+	want := map[int64]bool{}
+	for i := range int64(n) {
+		// 500 µs apart: pairs share a millisecond, including at the page edge.
+		id := 100_000 + i
+		e.store.pins[id] = &Pin{ID: id, AuthorID: bob, Category: catTraffic, Version: 1,
+			UpdatedAt: base.Add(time.Duration(i) * 500 * time.Microsecond), ExpiresAt: now.Add(time.Hour)}
+		want[id] = true
+	}
+
+	for _, tc := range []struct {
+		name  string
+		since int64
+	}{{"full", 0}, {"delta", base.Add(-time.Minute).UnixMilli()}} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := e.list(carol, tc.since)
+			if len(first.Pins) != MaxListPins || first.FullSnapshot != (tc.since == 0) {
+				t.Fatalf("first page: %d pins, full %v", len(first.Pins), first.FullSnapshot)
+			}
+			last := first.Pins[len(first.Pins)-1]
+			if first.NextSinceMs >= last.UpdatedAtMs || first.NextSinceMs >= now.Add(-SyncOverlap).UnixMilli() {
+				t.Fatalf("cursor %d not before last pin %d", first.NextSinceMs, last.UpdatedAtMs)
+			}
+			second := e.list(carol, first.NextSinceMs)
+			if second.FullSnapshot || len(second.Pins) >= MaxListPins {
+				t.Fatalf("second page: %d pins, full %v", len(second.Pins), second.FullSnapshot)
+			}
+			got := map[int64]bool{}
+			for _, p := range append(first.Pins, second.Pins...) {
+				got[p.Id] = true
+			}
+			for id := range want {
+				if !got[id] {
+					t.Fatalf("pin %d skipped by truncated sync (%d of %d seen)", id, len(got), len(want))
+				}
+			}
+		})
+	}
+}
+
+func TestNextSinceMs(t *testing.T) {
+	now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	overlap := now.Add(-SyncOverlap).UnixMilli()
+	old := &Pin{UpdatedAt: now.Add(-time.Hour)}
+	recent := &Pin{UpdatedAt: now.Add(-time.Second)}
+	edge := &Pin{UpdatedAt: now.Add(-time.Hour).Truncate(time.Millisecond)}
+	for _, tc := range []struct {
+		name string
+		res  ListResult
+		want int64
+	}{
+		{"complete", ListResult{DBNow: now, Pins: []*Pin{old}}, overlap},
+		{"truncated", ListResult{DBNow: now, Pins: []*Pin{recent, old}, Truncated: true}, old.UpdatedAt.UnixMilli() - 1},
+		{"truncated on a millisecond", ListResult{DBNow: now, Pins: []*Pin{edge}, Truncated: true}, edge.UpdatedAt.UnixMilli() - 1},
+		{"truncated within overlap", ListResult{DBNow: now, Pins: []*Pin{recent}, Truncated: true}, overlap},
+	} {
+		if got := nextSinceMs(tc.res); got != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, got, tc.want)
+		}
 	}
 }
 

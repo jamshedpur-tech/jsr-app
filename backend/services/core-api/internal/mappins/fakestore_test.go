@@ -30,6 +30,11 @@ type fakeStore struct {
 	expireCalls int
 	purged      []int64
 	openReports map[int64]bool
+
+	// beforeCreate runs at the start of Create's "transaction" (lock held),
+	// simulating a change committed between the handler's pre-checks and
+	// the store transaction.
+	beforeCreate func(s *fakeStore)
 }
 
 type fakeVote struct {
@@ -112,11 +117,31 @@ func (s *fakeStore) commit(build func() ([]outbox.Row, error)) error {
 func (s *fakeStore) Create(_ context.Context, in CreateInput, emit EmitPin) (*Pin, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.beforeCreate != nil {
+		s.beforeCreate(s)
+	}
 	p := in.Pin
 	if e := s.findByNonceLocked(p.AuthorID, p.ClientNonce); e != nil {
 		return s.view(e, p.AuthorID), false, nil
 	}
-	if in.MaxActive > 0 {
+	author, ok := s.users[p.AuthorID]
+	if !ok {
+		return nil, false, ErrNotFound
+	}
+	if p.Category == jsrv1.MapPinCategory_MAP_PIN_CATEGORY_TOLL_INFRA && !author.Moderator() {
+		return nil, false, ErrNotModerator
+	}
+	if p.LinkedChannelID != 0 {
+		l, ok := s.links[[2]int64{p.LinkedChannelID, p.AuthorID}]
+		if !ok {
+			return nil, false, ErrChannelNotFound
+		}
+		if err := checkLink(l); err != nil {
+			return nil, false, err
+		}
+		p.LinkedCommunityID, p.LinkedChannelName = l.CommunityID, l.Name
+	}
+	if in.MaxActive > 0 && !author.Moderator() {
 		n := 0
 		for _, q := range s.pins {
 			if q.AuthorID == p.AuthorID && s.live(q) {
@@ -169,8 +194,16 @@ func (s *fakeStore) List(_ context.Context, viewerID, sinceMs int64) (ListResult
 			res.Removed = append(res.Removed, Removal{PinID: p.ID, Reason: jsrv1.MapPinRemovalReason_MAP_PIN_REMOVAL_REASON_EXPIRED, Version: p.Version})
 		}
 	}
-	slices.SortFunc(res.Pins, func(a, b *Pin) int { return int(a.ID - b.ID) })
+	slices.SortFunc(res.Pins, func(a, b *Pin) int {
+		if c := a.UpdatedAt.Compare(b.UpdatedAt); c != 0 {
+			return c
+		}
+		return int(a.ID - b.ID)
+	})
 	slices.SortFunc(res.Removed, func(a, b Removal) int { return int(a.PinID - b.PinID) })
+	if len(res.Pins) > MaxListPins {
+		res.Pins, res.Truncated = res.Pins[:MaxListPins], true
+	}
 	return res, nil
 }
 
@@ -196,6 +229,11 @@ func (s *fakeStore) Vote(_ context.Context, in VoteInput, emit func(VoteResult) 
 			addOwnVote(out, in.Value)
 		}
 		return VoteResult{Pin: out}, nil
+	}
+	if !counted && hadVote && prev.Counted {
+		out := s.view(p, in.Voter.ID)
+		showOwnVote(out, prev.Value, in.Value)
+		return VoteResult{Pin: out, Changed: true}, nil
 	}
 	s.votes[key] = fakeVote{Value: in.Value, Counted: counted}
 	if !counted {

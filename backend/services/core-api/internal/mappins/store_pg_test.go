@@ -3,6 +3,7 @@ package mappins
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
@@ -333,6 +335,258 @@ func TestPGStoreLive(t *testing.T) {
 	rows, _ := pool.Query(ctx, `SELECT id FROM map_pins WHERE id = ANY($1) ORDER BY id`, []int64{traffic.Id, ev.Id})
 	if left, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil || len(left) != 1 || left[0] != ev.Id {
 		t.Fatalf("after purge: %v %v", left, err)
+	}
+}
+
+// liveEnv seeds users alice (1001), bob (1002), carol (1003) and the map
+// moderator (1010), a public and a private community with one text channel
+// each (9001, 9002) where alice is a member, and returns a handler env.
+func liveEnv(t *testing.T) (*pgxpool.Pool, *PGStore, *env, *counterIDs) {
+	t.Helper()
+	pool := livePool(t)
+	mustExec(t, pool, `INSERT INTO users (id, handle, display_name, email, is_shadowbanned, platform_role) VALUES
+ (1001,'alice','Alice','a@x.invalid',FALSE,0), (1002,'bob','Bob','b@x.invalid',FALSE,0),
+ (1003,'carol','Carol','c@x.invalid',FALSE,0), (1010,'mapmod','Mod','m@x.invalid',FALSE,1)`)
+	mustExec(t, pool, `INSERT INTO communities (id, slug, name, owner_id, invite_code, is_public) VALUES
+ (900,'pub','Public',1001,'PUB900',TRUE), (901,'priv','Private',1001,'PRIV901',FALSE)`)
+	mustExec(t, pool, `INSERT INTO channels (id, community_id, name, kind) VALUES
+ (9001,900,'traffic-updates',0), (9002,901,'secret',0)`)
+	mustExec(t, pool, `INSERT INTO memberships (community_id, user_id, role_bits) VALUES (900,1001,$1), (901,1001,$1)`,
+		int64(rbac.RoleMember))
+	store := NewPGStore(pool)
+	lim, _ := httpx.NewMemoryRateLimiter(httpx.Limit{Burst: 1000, Interval: time.Millisecond}, nil)
+	idGen := &counterIDs{}
+	idGen.n.Store(1_000_000)
+	h, err := New(Config{Store: store, IDs: idGen, CreateRate: lim, VoteRate: lim, Logger: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pool, store, &env{t: t, mux: testMux(h)}, idGen
+}
+
+func scanRow[T any](t *testing.T, pool *pgxpool.Pool, sql string, args ...any) T {
+	t.Helper()
+	rows, err := pool.Query(context.Background(), sql, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := pgx.CollectExactlyOneRow(rows, pgx.RowToStructByPos[T])
+	if err != nil {
+		t.Fatalf("%s: %v", sql, err)
+	}
+	return v
+}
+
+// Regression (PR #51 review): a counted vote flipped while shadowbanned keeps
+// its stored value and counted flag, so lifting the ban never double-counts.
+func TestPGStoreShadowbannedFlipKeepsCountedVoteLive(t *testing.T) {
+	pool, _, e, _ := liveEnv(t)
+	type counts struct{ Confirm, Clear int32 }
+	type vote struct {
+		Value   int16
+		Counted bool
+	}
+	pin := e.create(1001, pinReq(catUtility, "Water cut"), http.StatusCreated)
+	pinCounts := func() counts {
+		return scanRow[counts](t, pool, `SELECT confirm_count, clear_count FROM map_pins WHERE id = $1`, pin.Id)
+	}
+	bobVote := func() vote {
+		return scanRow[vote](t, pool, `SELECT value, counted FROM map_pin_votes WHERE pin_id = $1 AND user_id = 1002`, pin.Id)
+	}
+	e.vote(1002, pin.Id, 1, http.StatusOK)
+	liveDeltas(t, pool)
+
+	mustExec(t, pool, `UPDATE users SET is_shadowbanned = TRUE WHERE id = 1002`)
+	for range 2 {
+		res := e.vote(1002, pin.Id, -1, http.StatusOK)
+		if res.MyVote != -1 || res.Pin.MyVote != -1 || res.Pin.ConfirmCount != 0 || res.Pin.ClearCount != 1 {
+			t.Fatalf("banned flip as seen by voter: %v", res)
+		}
+		if c, v := pinCounts(), bobVote(); c != (counts{1, 0}) || v != (vote{1, true}) {
+			t.Fatalf("banned flip changed stored state: pin %+v vote %+v", c, v)
+		}
+	}
+	if d := liveDeltas(t, pool); len(d) != 0 {
+		t.Fatalf("banned flip broadcast: %v", d)
+	}
+
+	mustExec(t, pool, `UPDATE users SET is_shadowbanned = FALSE WHERE id = 1002`)
+	e.vote(1002, pin.Id, -1, http.StatusOK)
+	if c, v := pinCounts(), bobVote(); c != (counts{0, 1}) || v != (vote{-1, true}) {
+		t.Fatalf("unbanned flip: pin %+v vote %+v", c, v)
+	}
+	e.vote(1002, pin.Id, 1, http.StatusOK)
+	if c := pinCounts(); c != (counts{1, 0}) {
+		t.Fatalf("unbanned flip back: %+v", c)
+	}
+
+	// A vote first cast while banned is still stored uncounted and counted
+	// once after the ban is lifted.
+	mustExec(t, pool, `UPDATE users SET is_shadowbanned = TRUE WHERE id = 1003`)
+	e.vote(1003, pin.Id, -1, http.StatusOK)
+	mustExec(t, pool, `UPDATE users SET is_shadowbanned = FALSE WHERE id = 1003`)
+	e.vote(1003, pin.Id, -1, http.StatusOK)
+	if c := pinCounts(); c != (counts{1, 1}) {
+		t.Fatalf("vote cast while banned, then counted: %+v", c)
+	}
+}
+
+// Regression (PR #51 review): Create re-reads the author and the linked
+// channel inside its transaction, so stale handler checks cannot publish a
+// private channel or a shadowbanned pin.
+func TestPGStoreCreateRechecksAuthorizationLive(t *testing.T) {
+	pool, store, _, idGen := liveEnv(t)
+	ctx := context.Background()
+	newPin := func(author int64, cat jsrv1.MapPinCategory, channel int64) CreateInput {
+		id, _ := idGen.Next()
+		p := &Pin{ID: id, AuthorID: author, ClientNonce: uuid.New(), Category: cat, Title: "Pin",
+			LatE6: 22_800_000, LngE6: 86_200_000, LinkedChannelID: channel,
+			// Stale handler view: claims a public link and an unbanned author.
+			LinkedCommunityID: 900, LinkedChannelName: "stale", Author: Author{Handle: "stale"}}
+		if cat != catInfra {
+			p.ExpiresAt = time.Now().Add(time.Hour)
+		}
+		return CreateInput{Pin: p, MaxActive: MaxActivePins}
+	}
+	emit := func(p *Pin) ([]outbox.Row, error) {
+		if p.Author.Shadowbanned {
+			return nil, nil
+		}
+		return deltaRows(idGen, &jsrv1.MapPinDelta{Upserted: []*jsrv1.MapPin{toProto(p, false)}})
+	}
+	pinCount := func() int {
+		return scanRow[struct{ N int }](t, pool, `SELECT count(*) FROM map_pins WHERE author_id <> 1`).N
+	}
+
+	for _, tc := range []struct {
+		name string
+		in   CreateInput
+		want error
+	}{
+		{"private community", newPin(1001, catEvent, 9002), ErrChannelNotPublic},
+		{"not a member", newPin(1002, catEvent, 9001), ErrChannelNotFound},
+		{"infra by non-moderator", newPin(1001, catInfra, 0), ErrNotModerator},
+		{"unknown author", newPin(4242, catTraffic, 0), ErrNotFound},
+	} {
+		if _, _, err := store.Create(ctx, tc.in, emit); !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
+	}
+	mustExec(t, pool, `UPDATE memberships SET role_bits = $1 WHERE user_id = 1001 AND community_id = 900`, int64(rbac.PermSend))
+	if _, _, err := store.Create(ctx, newPin(1001, catEvent, 9001), emit); !errors.Is(err, ErrChannelNoRead) {
+		t.Errorf("no read permission: %v", err)
+	}
+	mustExec(t, pool, `UPDATE memberships SET role_bits = $1 WHERE user_id = 1001 AND community_id = 900`, int64(rbac.RoleMember))
+	if n, d := pinCount(), liveDeltas(t, pool); n != 0 || len(d) != 0 {
+		t.Fatalf("rejected creates left %d pins, %d outbox rows", n, len(d))
+	}
+
+	// Allowed link: the store fills the link fields itself.
+	p, created, err := store.Create(ctx, newPin(1001, catEvent, 9001), emit)
+	if err != nil || !created || p.LinkedChannelName != "traffic-updates" || p.Author.Handle != "alice" {
+		t.Fatalf("allowed create: %+v %v %v", p, created, err)
+	}
+	liveDeltas(t, pool)
+
+	// Shadowbanned since the handler loaded the viewer: stored, not broadcast.
+	mustExec(t, pool, `UPDATE users SET is_shadowbanned = TRUE WHERE id = 1002`)
+	if p, _, err := store.Create(ctx, newPin(1002, catTraffic, 0), emit); err != nil || !p.Author.Shadowbanned {
+		t.Fatalf("shadowbanned create: %+v %v", p, err)
+	}
+	if d := liveDeltas(t, pool); len(d) != 0 {
+		t.Fatalf("shadowbanned pin broadcast: %v", d)
+	}
+
+	// A privacy change in flight when Create starts: Create waits for its
+	// commit on the FOR SHARE lock and then sees the community as private.
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `UPDATE communities SET is_public = FALSE WHERE id = 900`); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := store.Create(ctx, newPin(1001, catEvent, 9001), emit)
+		done <- err
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var waiting int
+		if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity
+WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		if waiting > 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Create did not wait for the community row lock")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, ErrChannelNotPublic) {
+		t.Fatalf("create racing a privacy change: %v", err)
+	}
+	if d := liveDeltas(t, pool); len(d) != 0 {
+		t.Fatalf("private channel broadcast: %v", d)
+	}
+}
+
+// Regression (PR #51 review): more than MaxListPins matching pins must not
+// advance next_since_ms past the omitted ones, in full and delta mode.
+func TestPGStoreListTruncationLive(t *testing.T) {
+	pool, _, e, _ := liveEnv(t)
+	const n = MaxListPins + 7
+	// 500 µs apart, so pairs share a millisecond, including at the page edge.
+	mustExec(t, pool, `
+INSERT INTO map_pins (id, author_id, client_nonce, category, title, lat_e6, lng_e6, expires_at, created_at, updated_at)
+SELECT 100000 + g, 1002, gen_random_uuid(), 2, 'Jam', 22800000, 86200000, now() + interval '1 hour',
+       now() - interval '1 hour', now() - interval '1 hour' + g * interval '500 microseconds'
+FROM generate_series(0, $1 - 1) g`, n)
+	rows, err := pool.Query(context.Background(), `SELECT id FROM map_pins WHERE deleted_at IS NULL`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name  string
+		since int64
+		want  int // pins expected across both pages
+	}{
+		{"full", 0, len(all)}, // includes the seeded infra pins
+		{"delta", time.Now().Add(-2 * time.Hour).UnixMilli(), n},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			first := e.list(1003, tc.since)
+			if len(first.Pins) != MaxListPins || first.FullSnapshot != (tc.since == 0) {
+				t.Fatalf("first page: %d pins, full %v", len(first.Pins), first.FullSnapshot)
+			}
+			last := first.Pins[len(first.Pins)-1]
+			if first.NextSinceMs >= last.UpdatedAtMs {
+				t.Fatalf("cursor %d not before last pin %d", first.NextSinceMs, last.UpdatedAtMs)
+			}
+			second := e.list(1003, first.NextSinceMs)
+			if second.FullSnapshot || len(second.Pins) >= MaxListPins {
+				t.Fatalf("second page: %d pins, full %v", len(second.Pins), second.FullSnapshot)
+			}
+			seen := map[int64]bool{}
+			for _, p := range append(first.Pins, second.Pins...) {
+				seen[p.Id] = true
+			}
+			if len(seen) != tc.want {
+				t.Fatalf("saw %d distinct pins across pages, want %d", len(seen), tc.want)
+			}
+		})
 	}
 }
 

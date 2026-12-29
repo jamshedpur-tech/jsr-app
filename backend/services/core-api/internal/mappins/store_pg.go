@@ -113,13 +113,20 @@ const (
 	whereByNonce = `WHERE p.author_id = $1 AND p.client_nonce = $2`
 )
 
+const viewerSelect = `
+SELECT handle, display_name, COALESCE(avatar_key, ''), verified_badge, is_shadowbanned, platform_role
+FROM users WHERE id = $1`
+
 // Viewer implements Store.
 func (s *PGStore) Viewer(ctx context.Context, userID int64) (Viewer, error) {
+	return loadViewer(ctx, s.db, userID, "")
+}
+
+// loadViewer reads a user's profile; lock is an optional locking clause.
+func loadViewer(ctx context.Context, q querier, userID int64, lock string) (Viewer, error) {
 	v := Viewer{ID: userID}
 	var badge int16
-	err := s.db.QueryRow(ctx, `
-SELECT handle, display_name, COALESCE(avatar_key, ''), verified_badge, is_shadowbanned, platform_role
-FROM users WHERE id = $1`, userID).Scan(&v.Handle, &v.DisplayName, &v.AvatarKey, &badge, &v.Shadowbanned, &v.PlatformRole)
+	err := q.QueryRow(ctx, viewerSelect+lock, userID).Scan(&v.Handle, &v.DisplayName, &v.AvatarKey, &badge, &v.Shadowbanned, &v.PlatformRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Viewer{}, ErrNotFound
 	}
@@ -140,16 +147,23 @@ func (s *PGStore) Get(ctx context.Context, pinID, viewerID int64) (*Pin, error) 
 	return getPin(ctx, s.db, whereByID, viewerID, pinID)
 }
 
-// ChannelLink implements Store.
-func (s *PGStore) ChannelLink(ctx context.Context, channelID, userID int64) (ChannelLink, error) {
-	l := ChannelLink{ChannelID: channelID}
-	var bits int64
-	err := s.db.QueryRow(ctx, `
+const channelLinkSelect = `
 SELECT c.community_id, c.name, co.is_public, ms.role_bits
 FROM channels c
 JOIN communities co ON co.id = c.community_id
 JOIN memberships ms ON ms.community_id = c.community_id AND ms.user_id = $2
-WHERE c.id = $1 AND c.kind <> $3`, channelID, userID, int16(rbac.ChannelKindVoice)).Scan(&l.CommunityID, &l.Name, &l.Public, &bits)
+WHERE c.id = $1 AND c.kind <> $3`
+
+// ChannelLink implements Store.
+func (s *PGStore) ChannelLink(ctx context.Context, channelID, userID int64) (ChannelLink, error) {
+	return loadChannelLink(ctx, s.db, channelID, userID, "")
+}
+
+// loadChannelLink reads a channel link; lock is an optional locking clause.
+func loadChannelLink(ctx context.Context, q querier, channelID, userID int64, lock string) (ChannelLink, error) {
+	l := ChannelLink{ChannelID: channelID}
+	var bits int64
+	err := q.QueryRow(ctx, channelLinkSelect+lock, channelID, userID, int16(rbac.ChannelKindVoice)).Scan(&l.CommunityID, &l.Name, &l.Public, &bits)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ChannelLink{}, ErrNotFound
 	}
@@ -181,7 +195,32 @@ func (s *PGStore) Create(ctx context.Context, in CreateInput, emit EmitPin) (*Pi
 		case !errors.Is(err, ErrNotFound):
 			return err
 		}
-		if in.MaxActive > 0 {
+		// Re-check authorization under row locks: FOR SHARE blocks a
+		// concurrent shadowban, role change, kick or privacy change until we
+		// commit (and makes us wait for one already in progress), so the
+		// outbox row is built from state that is current at commit time.
+		author, err := loadViewer(ctx, tx, p.AuthorID, ` FOR SHARE`)
+		if err != nil {
+			return err
+		}
+		p.Author = author.Author()
+		if p.Category == jsrv1.MapPinCategory_MAP_PIN_CATEGORY_TOLL_INFRA && !author.Moderator() {
+			return ErrNotModerator
+		}
+		if p.LinkedChannelID != 0 {
+			link, err := loadChannelLink(ctx, tx, p.LinkedChannelID, p.AuthorID, ` FOR SHARE OF c, co, ms`)
+			if errors.Is(err, ErrNotFound) {
+				return ErrChannelNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if err := checkLink(link); err != nil {
+				return err
+			}
+			p.LinkedCommunityID, p.LinkedChannelName = link.CommunityID, link.Name
+		}
+		if in.MaxActive > 0 && !author.Moderator() {
 			var n int
 			if err := tx.QueryRow(ctx, `
 SELECT count(*) FROM map_pins
@@ -193,7 +232,7 @@ WHERE author_id = $1 AND deleted_at IS NULL AND (expires_at IS NULL OR expires_a
 				return ErrTooManyActive
 			}
 		}
-		err := tx.QueryRow(ctx, `
+		err = tx.QueryRow(ctx, `
 INSERT INTO map_pins (id, author_id, client_nonce, category, title, description,
                       lat_e6, lng_e6, linked_channel_id, starts_at, expires_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, nullif($9::bigint, 0), $10, $11)
@@ -214,7 +253,7 @@ RETURNING created_at, updated_at, version`,
 		return emitRows(ctx, tx, func() ([]outbox.Row, error) { return emit(p) })
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("mappins: create: %w", err)
+		return nil, false, wrapErr("create", err)
 	}
 	if existing != nil {
 		return existing, false, nil
@@ -269,14 +308,19 @@ WHERE p.deleted_at IS NULL
   AND (p.expires_at IS NULL OR p.expires_at > now())
   AND (p.author_id = $1 OR NOT u.is_shadowbanned)
   AND ($2::timestamptz IS NULL OR p.updated_at > $2)
-ORDER BY p.id
-LIMIT $3`, viewerID, since, MaxListPins)
+ORDER BY p.updated_at, p.id
+LIMIT $3`, viewerID, since, MaxListPins+1)
 		if err != nil {
 			return fmt.Errorf("query pins: %w", err)
 		}
 		res.Pins, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (*Pin, error) { return scanPin(row) })
 		if err != nil {
 			return fmt.Errorf("scan pins: %w", err)
+		}
+		// One extra row tells us the page is incomplete; the handler then
+		// resumes from the last returned pin instead of the snapshot time.
+		if len(res.Pins) > MaxListPins {
+			res.Pins, res.Truncated = res.Pins[:MaxListPins], true
 		}
 		return nil
 	})
@@ -341,6 +385,19 @@ FOR UPDATE OF p`, in.PinID).Scan(&authorID, &category, &expiresAt, &st.CreatedAt
 		}
 		res.Changed = true
 
+		if !counted && hadVote && prevCounted {
+			// Shadowbanned voter changing a vote cast before the ban: the old
+			// value is still in the public counters, so the stored row must
+			// keep both its value and counted = TRUE. Rewriting it would let
+			// a later unban double-count. Nothing is written; only the
+			// response shows the new vote.
+			if res.Pin, err = getPin(ctx, tx, whereByID, in.Voter.ID, in.PinID); err != nil {
+				return err
+			}
+			showOwnVote(res.Pin, int32(prev), in.Value)
+			return nil
+		}
+
 		if _, err := tx.Exec(ctx, `
 INSERT INTO map_pin_votes (pin_id, user_id, value, counted) VALUES ($1, $2, $3, $4)
 ON CONFLICT (pin_id, user_id) DO UPDATE
@@ -350,8 +407,8 @@ ON CONFLICT (pin_id, user_id) DO UPDATE
 		}
 
 		if !counted {
-			// Shadowbanned voter: public counters, TTL and outbox untouched;
-			// the voter sees their own vote added locally.
+			// Shadowbanned voter with no counted vote: public counters, TTL
+			// and outbox untouched; the voter sees their own vote added locally.
 			if res.Pin, err = getPin(ctx, tx, whereByID, in.Voter.ID, in.PinID); err != nil {
 				return err
 			}
@@ -392,6 +449,15 @@ func addOwnVote(p *Pin, value int32) {
 	} else {
 		p.ClearCount++
 	}
+}
+
+// showOwnVote shows a shadowbanned voter their new vote in place of their
+// counted vote prev, without changing what is stored.
+func showOwnVote(p *Pin, prev, value int32) {
+	dConfirm, dClear := voteDeltas(prev, true, value, true)
+	p.ConfirmCount = max(0, p.ConfirmCount+dConfirm)
+	p.ClearCount = max(0, p.ClearCount+dClear)
+	p.MyVote = value
 }
 
 // Remove implements Store.
@@ -530,7 +596,8 @@ func tsTime(t pgtype.Timestamptz) time.Time {
 }
 
 func wrapErr(op string, err error) error {
-	for _, sentinel := range []error{ErrNotFound, ErrOwnPin, ErrTooManyActive} {
+	for _, sentinel := range []error{ErrNotFound, ErrOwnPin, ErrTooManyActive,
+		ErrNotModerator, ErrChannelNotFound, ErrChannelNoRead, ErrChannelNotPublic} {
 		if errors.Is(err, sentinel) {
 			return sentinel
 		}

@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	jsrv1 "github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1"
+	"github.com/jamshedpur-tech/jsr-app/backend/pkg/rbac"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/outbox"
 )
 
@@ -22,6 +23,16 @@ var (
 	// ErrTooManyActive means the author already has CreateInput.MaxActive
 	// live pins.
 	ErrTooManyActive = errors.New("mappins: too many active pins")
+	// ErrNotModerator means a TOLL_INFRA pin's author is not (or no longer)
+	// a map moderator.
+	ErrNotModerator = errors.New("mappins: map moderator required")
+	// ErrChannelNotFound means the linked channel does not exist, is a voice
+	// channel, or the author is not a member of its community.
+	ErrChannelNotFound = errors.New("mappins: linked channel not found")
+	// ErrChannelNoRead means the author cannot read the linked channel.
+	ErrChannelNoRead = errors.New("mappins: linked channel not readable")
+	// ErrChannelNotPublic means the linked channel's community is private.
+	ErrChannelNotPublic = errors.New("mappins: linked channel not public")
 )
 
 // platformMapModerator is the users.platform_role bit for map moderators.
@@ -115,6 +126,20 @@ type ChannelLink struct {
 	RoleBits    uint64
 }
 
+// checkLink reports whether a pin may link to l: the author must be able to
+// read the channel and its community must be public, because the pin (and the
+// channel ID and name) is visible city-wide. Handlers call it as a fast
+// pre-check; stores call it again inside the create transaction.
+func checkLink(l ChannelLink) error {
+	if !rbac.Has(l.RoleBits, rbac.PermRead) && !rbac.Has(l.RoleBits, rbac.PermAdmin) {
+		return ErrChannelNoRead
+	}
+	if !l.Public {
+		return ErrChannelNotPublic
+	}
+	return nil
+}
+
 // Removal is a pin removal announced to clients.
 type Removal struct {
 	PinID   int64
@@ -135,9 +160,12 @@ type EmitRemovals func([]Removal) ([]outbox.Row, error)
 
 // CreateInput is a validated new pin.
 type CreateInput struct {
+	// Pin is the new pin. Create re-reads the author and the linked channel
+	// inside its transaction and overwrites Pin.Author and the Linked* fields
+	// with what it found, so emit never sees stale authorization state.
 	Pin *Pin
-	// MaxActive caps the author's live pins, checked inside the insert
-	// transaction under a per-author lock. Zero means unlimited (moderators).
+	// MaxActive caps the live pins of non-moderator authors, checked inside
+	// the insert transaction under a per-author lock. Zero means unlimited.
 	MaxActive int
 }
 
@@ -158,10 +186,15 @@ type VoteResult struct {
 
 // ListResult is a snapshot for GET /v1/map/pins.
 type ListResult struct {
+	// Pins are ordered by (UpdatedAt, ID) so a truncated page can resume
+	// from the last pin's UpdatedAt.
 	Pins    []*Pin
 	Removed []Removal
 	Full    bool      // since was 0 or older than TombstoneRetention
 	DBNow   time.Time // snapshot time from the database clock
+	// Truncated is true when more than MaxListPins pins matched and only the
+	// first MaxListPins were returned; see nextSinceMs.
+	Truncated bool
 }
 
 // Store is the persistence boundary of the map pins API. PGStore is the
@@ -181,8 +214,14 @@ type Store interface {
 
 	// Create inserts in.Pin and the rows returned by emit in one transaction.
 	// When the author already has a pin with the same nonce it is returned
-	// with created == false and emit is not called. ErrTooManyActive is
-	// returned when in.MaxActive > 0 and the author already has that many
+	// with created == false and emit is not called. Otherwise, inside the
+	// transaction and with the rows locked against concurrent changes, it
+	// re-reads the author (shadowban, moderator role) and the linked channel
+	// (membership, read permission, public community): ErrNotFound when the
+	// author is gone, ErrNotModerator for a TOLL_INFRA pin by a
+	// non-moderator, ErrChannelNotFound, ErrChannelNoRead or
+	// ErrChannelNotPublic for a link that is no longer allowed, and
+	// ErrTooManyActive when a non-moderator author already has in.MaxActive
 	// live pins.
 	Create(ctx context.Context, in CreateInput, emit EmitPin) (pin *Pin, created bool, err error)
 
@@ -193,11 +232,16 @@ type Store interface {
 	// List returns, in one repeatable-read snapshot, live pins updated after
 	// sinceMs (all live pins when the result is Full) and removals after
 	// sinceMs. Pins by shadowbanned authors are only included for the author.
+	// At most MaxListPins pins are returned, ordered by (UpdatedAt, ID), with
+	// Truncated set when more matched.
 	List(ctx context.Context, viewerID, sinceMs int64) (ListResult, error)
 
 	// Vote records in.Voter's vote and, unless the voter is shadowbanned,
 	// updates counters, TTL and crowd-clear state with the rules in rules.go,
-	// inserting emit's rows in the same transaction. emit is only called
+	// inserting emit's rows in the same transaction. A shadowbanned voter
+	// whose stored vote is counted leaves the stored vote untouched (the
+	// result only shows the new vote to them), so the stored row always
+	// matches its contribution to the public counters. emit is only called
 	// when the public state changed. Missing, removed or expired pins and
 	// pins by other shadowbanned authors return ErrNotFound; the author's own
 	// pin returns ErrOwnPin.
