@@ -7,15 +7,15 @@ A city-scale, Discord-style social platform for Jamshedpur. The Android client i
 [![proto](https://github.com/jamshedpur-tech/jsr-app/actions/workflows/proto.yml/badge.svg)](.github/workflows/proto.yml)
 [![security](https://github.com/jamshedpur-tech/jsr-app/actions/workflows/security.yml/badge.svg)](.github/workflows/security.yml)
 
-## Screenshots (Android 14 · Steel City OLED)
+## Screenshots (Android 14 · Stitch Classic OLED)
 
-Captured live on Android 14 (`emulator-5554` on the `android_test` VM) against the live 4-service Go stack (`core-api`, `gateway-ws`, `media-worker`, `notify-worker`) across compact (`360 dp @ 1.3×` font scale) and flagship (`412 dp @ 1.0×`) viewports, and verified with zero critical/major defects by the Codex `gpt-6.3-astra` visual overflow audit ([visual-audit-final.md](docs/qa/visual-audit-final.md)).
+Redesigned with Google Labs [`@google/stitch-sdk`](https://github.com/google-labs-code/stitch-sdk) (PRs [#42](https://github.com/jamshedpur-tech/jsr-app/pull/42)–[#46](https://github.com/jamshedpur-tech/jsr-app/pull/46)) into a calm, classic, true-black `#000000` OLED interface. Captured live on Android 14 (`emulator-5554` on the `android_test` VM) across compact (`360 dp @ 1.3×` font scale) and flagship (`412 dp @ 1.0×`) viewports, and verified with zero critical/major defects by the Codex `gpt-6.3-astra` visual overflow audit ([visual-audit-stitch-classic.md](docs/qa/visual-audit-stitch-classic.md)).
 
-### Entry, R8 Release Build (`2.66 MB` / `372 ms` cold TTID), Email OTP & Onboarding
+### Entry, R8 Release Build (`2.66 MB` / `346 ms` cold TTID), Email OTP & Onboarding
 
 | Intro Animation (`360 dp · 1.3×`) | R8 Release Auth (`2.66 MB`) | Email OTP (`360 dp · 1.3×`) | Onboarding (`360 dp · 1.3×`) |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/01_intro_360dp_13x.png" width="210" alt="JSR Canvas Intro Animation" /> | <img src="docs/screenshots/02_auth_r8_release.png" width="210" alt="R8 Release Auth Screen" /> | <img src="docs/screenshots/03_otp_360dp_13x.png" width="210" alt="Email OTP 6-Box Verification" /> | <img src="docs/screenshots/04_onboarding_360dp_13x.png" width="210" alt="Profile Onboarding Screen" /> |
+| <img src="docs/screenshots/01_intro_360dp_13x.png" width="210" alt="JSR Classic OLED Intro Animation" /> | <img src="docs/screenshots/02_auth_r8_release.png" width="210" alt="R8 Release Auth Screen" /> | <img src="docs/screenshots/03_otp_360dp_13x.png" width="210" alt="Email OTP 6-Box Verification" /> | <img src="docs/screenshots/04_onboarding_360dp_13x.png" width="210" alt="Profile Onboarding Screen" /> |
 
 ### Real-Time `#general` Chat, Unread Pill, Keyboard Avoidance & Navigation Drawer
 
@@ -42,12 +42,12 @@ Every number below was measured and is copied directly from its QA report in `do
 | Chaos drills (broker pause, Valkey restart, reconnect, backpressure + drain) | all pass | **4/4 PASS** | [chaos report](docs/qa/chaos-report.md) |
 | Security suite under `-race` | all pass | **7/7 attack vectors, 92/92 subtests PASS** | [security report](docs/qa/security-report.md) |
 | Encrypted backup → R2-compatible store → restore | exact parity | **5/5 tables, 28/28 rows identical by count and SHA-256** | [backup report](docs/qa/backup-restore-report.md) |
-| Android `arm64-v8a` release APK (R8 Full Mode), after PR #38 | < 10 MB | **2,656,522 bytes (2.66 MB)** | [Android E2E report](docs/qa/android-e2e-report.md) |
+| Android `arm64-v8a` release APK (R8 Full Mode), Stitch Classic OLED | < 10 MB | **2,656,522 bytes (2.66 MB)** | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
 | Android release AAB (all ABIs + `voiceFeature`) | < 10 MB | **6,505,330 bytes (6.5 MB)** | [PR #32 release verification](https://github.com/jamshedpur-tech/jsr-app/pull/32) |
-| Cold start TTID, R8 release build | < 450 ms | **372 ms** | [Android E2E report](docs/qa/android-e2e-report.md) |
-| Hot resume, R8 release build | n/a | **40 ms** | [Android E2E report](docs/qa/android-e2e-report.md) |
-| Compose UI instrumentation tests (`JsrComposeUiTest`) | all pass | **11/11 PASS, 0 fatal errors** | [Android E2E report](docs/qa/android-e2e-report.md) |
-| Visual overflow audit (Codex `gpt-6.3-astra`), 18 curated screenshots | 0 critical or major | **0 critical/major remaining** (1 major overlap fixed in [PR #39](https://github.com/jamshedpur-tech/jsr-app/pull/39)) | [visual audit report](docs/qa/visual-audit-final.md) |
+| Cold start TTID, R8 release build | < 450 ms | **346 ms** (down from 372 ms pre-redesign) | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
+| Hot resume, R8 release build | n/a | **67 ms** | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
+| Compose UI instrumentation tests (`JsrComposeUiTest`) | all pass | **11/11 PASS, 0 fatal errors** | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
+| Visual overflow audit (Codex `gpt-6.3-astra`), 11 Stitch Classic OLED screens | 0 critical or major | **0 critical / 0 major** (`overall_pass: true`; compact OTP IME fixed in [PR #46](https://github.com/jamshedpur-tech/jsr-app/pull/46)) | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
 
 **Measurement conditions.** The load, chaos, security and backup runs used Linux x86-64 hosts on 2026-12-29 and have not yet been repeated on the OCI ARM64 target. The load run used loopback networking with no TLS, Caddy or WAN latency. The chaos and backup drills ran on local Docker stacks without Caddy. The security suite ran its production-mode `core-api` against an in-process Resend fake behind a local TLS proxy with a private CA.
 
