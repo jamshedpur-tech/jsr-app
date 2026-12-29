@@ -1,0 +1,7 @@
+{
+  "outdir": "./reports/clients",
+  "servers": [{"agent": "gateway-ws", "url": "ws://host.docker.internal:8081/ws"}],
+  "cases": ["*"],
+  "exclude-cases": [],
+  "exclude-agent-cases": {}
+}

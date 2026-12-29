@@ -1,0 +1,7 @@
+services:
+  nats:
+    volumes:
+      - ../tests/load/nats.conf:/etc/nats/nats.conf:ro,Z
+  gateway-ws:
+    environment:
+      GOMEMLIMIT: ${GATEWAY_GOMEMLIMIT:-195MiB}
