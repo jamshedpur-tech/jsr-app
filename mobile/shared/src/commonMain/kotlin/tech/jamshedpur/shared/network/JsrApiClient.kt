@@ -207,7 +207,7 @@ class JsrApiClient(
 
     /** [value] is +1 (confirm) or -1 (clear). */
     suspend fun voteMapPin(pinId: Long, value: Int): VoteMapPinResponse =
-        post("/map/pins/$pinId/vote", VoteMapPinRequest(pin_id = pinId, value = value).encode(),
+        post("/map/pins/$pinId/vote", VoteMapPinRequest(pin_id = pinId, value_ = value).encode(),
             VoteMapPinResponse.ADAPTER)
 
     suspend fun deleteMapPin(pinId: Long) {

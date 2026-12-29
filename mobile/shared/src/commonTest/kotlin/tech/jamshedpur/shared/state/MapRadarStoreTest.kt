@@ -75,7 +75,7 @@ class MapRadarStoreTest {
                         votes += request
                         voteGate?.await()
                         if (voteStatus != HttpStatusCode.OK) respond("", voteStatus)
-                        else respond(voteReply(request.pin_id, request.value).encode())
+                        else respond(voteReply(request.pin_id, request.value_).encode())
                     }
                     single != null && req.method == HttpMethod.Delete -> respond("")
                     path == "/v1/reports" -> {
@@ -290,7 +290,7 @@ class MapRadarStoreTest {
                 assertFalse(votePending)
             }
             assertNull(f.radar.state.value.error)
-            assertEquals(listOf(1, -1), f.votes.map { it.value })
+            assertEquals(listOf(1, -1), f.votes.map { it.value_ })
 
             f.radar.reportPin(local, ReportReason.REPORT_REASON_SPAM, "fake")
             runCurrent()
