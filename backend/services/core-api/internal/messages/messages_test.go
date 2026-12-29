@@ -469,6 +469,24 @@ func TestSendShadowbanIsolation(t *testing.T) {
 	}
 }
 
+func TestShadowbannedModeratorCannotDeleteOthers(t *testing.T) {
+	e := newEnv(t)
+	e.store.members[[2]int64{community, shadow}].RoleBits = rbac.RoleModerator
+	msg := e.mustSend(alice, chText, "still visible")
+	e.drainWake()
+	before := len(e.store.outboxEvents())
+	path := fmt.Sprintf("/v1/messages/%d", msg.Id)
+	expectError(t, e.do(http.MethodDelete, fmt.Sprintf("%s?channel_id=%d", path, chText), shadow, nil), http.StatusForbidden, "forbidden")
+	if e.store.stored(msg.Id).Deleted() {
+		t.Fatal("shadowbanned moderator deleted another user's message")
+	}
+	decode(t, e.do(http.MethodPut, path+"/reactions", shadow,
+		&jsrv1.ToggleReactionRequest{ChannelId: chText, Emoji: "🔥"}), http.StatusOK, &jsrv1.ReactionUpdated{})
+	if len(e.store.outboxEvents()) != before || e.drainWake() {
+		t.Fatal("shadowbanned moderator emitted an event or woke the relay")
+	}
+}
+
 func TestSendSlowmode(t *testing.T) {
 	e := newEnv(t)
 	decodeMessage(t, e.send(alice, &jsrv1.SendMessageRequest{ChannelId: chSlow, ClientNonce: uuid.NewString(), Body: "1"}), http.StatusCreated)
@@ -875,10 +893,17 @@ func TestReactionDistinctEmojiCap(t *testing.T) {
 	e := newEnv(t)
 	msg := e.mustSend(alice, chText, "x")
 	path := fmt.Sprintf("/v1/messages/%d/reactions", msg.Id)
+	// A full set of hidden emojis must leave every visible slot available.
+	for i := range MaxReactionEmojis {
+		decode(t, e.do(http.MethodPut, path, shadow, &jsrv1.ToggleReactionRequest{ChannelId: chText, Emoji: fmt.Sprintf("hidden%d", i)}), http.StatusOK, &jsrv1.ReactionUpdated{})
+	}
+	expectError(t, e.do(http.MethodPut, path, shadow, &jsrv1.ToggleReactionRequest{ChannelId: chText, Emoji: "extra"}), http.StatusBadRequest, CodeInvalidArgument)
 	for i := range MaxReactionEmojis {
 		decode(t, e.do(http.MethodPut, path, bob, &jsrv1.ToggleReactionRequest{ChannelId: chText, Emoji: fmt.Sprintf("e%d", i)}), http.StatusOK, &jsrv1.ReactionUpdated{})
 	}
 	expectError(t, e.do(http.MethodPut, path, bob, &jsrv1.ToggleReactionRequest{ChannelId: chText, Emoji: "one-too-many"}), http.StatusBadRequest, CodeInvalidArgument)
+	// A hidden-only emoji cannot bypass a full visible cap.
+	expectError(t, e.do(http.MethodPut, path, alice, &jsrv1.ToggleReactionRequest{ChannelId: chText, Emoji: "hidden0"}), http.StatusBadRequest, CodeInvalidArgument)
 	// Joining an existing emoji is still allowed.
 	decode(t, e.do(http.MethodPut, path, alice, &jsrv1.ToggleReactionRequest{ChannelId: chText, Emoji: "e0"}), http.StatusOK, &jsrv1.ReactionUpdated{})
 }
@@ -971,13 +996,9 @@ func TestHistoryPagination(t *testing.T) {
 
 type failingSlowmode struct{ calls int }
 
-func (f *failingSlowmode) Acquire(context.Context, int64, int64, time.Duration) (bool, time.Duration, error) {
+func (f *failingSlowmode) Acquire(context.Context, int64, int64, time.Duration) (SlowmodeRelease, time.Duration, error) {
 	f.calls++
-	return false, 0, errors.New("valkey: connection refused")
-}
-
-func (f *failingSlowmode) Release(context.Context, int64, int64) error {
-	return errors.New("valkey: connection refused")
+	return nil, 0, errors.New("valkey: connection refused")
 }
 
 func TestFallbackSlowmodeUsesMemoryWhenValkeyFails(t *testing.T) {
@@ -986,21 +1007,21 @@ func TestFallbackSlowmodeUsesMemoryWhenValkeyFails(t *testing.T) {
 	sm := &FallbackSlowmode{Primary: primary, Fallback: NewMemorySlowmode(func() time.Time { return now }), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	ctx := context.Background()
 
-	ok, _, err := sm.Acquire(ctx, 1, 2, 5*time.Second)
-	if err != nil || !ok {
-		t.Fatalf("first acquire = %v, %v", ok, err)
+	release, _, err := sm.Acquire(ctx, 1, 2, 5*time.Second)
+	if err != nil || release == nil {
+		t.Fatalf("first acquire = %v, %v", release != nil, err)
 	}
-	ok, retry, err := sm.Acquire(ctx, 1, 2, 5*time.Second)
-	if err != nil || ok || retry != 5*time.Second {
-		t.Fatalf("second acquire = %v, %v, %v; want cooldown from the fallback", ok, retry, err)
+	blocked, retry, err := sm.Acquire(ctx, 1, 2, 5*time.Second)
+	if err != nil || blocked != nil || retry != 5*time.Second {
+		t.Fatalf("second acquire = %v, %v, %v; want cooldown from the fallback", blocked != nil, retry, err)
 	}
 	if primary.calls != 2 {
 		t.Fatalf("primary tried %d times, want every call", primary.calls)
 	}
-	if err := sm.Release(ctx, 1, 2); err == nil {
-		t.Fatal("Release should report the primary failure")
+	if err := release(ctx); err != nil {
+		t.Fatal(err)
 	}
-	if ok, _, _ := sm.Acquire(ctx, 1, 2, 5*time.Second); !ok {
+	if release, _, _ := sm.Acquire(ctx, 1, 2, 5*time.Second); release == nil {
 		t.Fatal("fallback slot was not released")
 	}
 }
@@ -1009,18 +1030,45 @@ func TestMemorySlowmodeExpiresAndSweeps(t *testing.T) {
 	now := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 	sm := NewMemorySlowmode(func() time.Time { return now })
 	ctx := context.Background()
-	if ok, _, _ := sm.Acquire(ctx, 1, 1, time.Second); !ok {
+	if release, _, _ := sm.Acquire(ctx, 1, 1, time.Second); release == nil {
 		t.Fatal("first acquire refused")
 	}
-	if ok, retry, _ := sm.Acquire(ctx, 1, 1, time.Second); ok || retry != time.Second {
-		t.Fatalf("cooldown not enforced: ok=%v retry=%v", ok, retry)
+	if release, retry, _ := sm.Acquire(ctx, 1, 1, time.Second); release != nil || retry != time.Second {
+		t.Fatalf("cooldown not enforced: acquired=%v retry=%v", release != nil, retry)
 	}
 	now = now.Add(2 * time.Minute)
-	if ok, _, _ := sm.Acquire(ctx, 1, 2, time.Second); !ok {
+	if release, _, _ := sm.Acquire(ctx, 1, 2, time.Second); release == nil {
 		t.Fatal("acquire for another user refused")
 	}
-	if _, stale := sm.until[SlowmodeKey(1, 1)]; stale {
+	if _, stale := sm.slots[SlowmodeKey(1, 1)]; stale {
 		t.Fatal("expired entry was not swept")
+	}
+}
+
+func TestSlowmodeLateReleasePreservesNewCooldown(t *testing.T) {
+	now := time.Now()
+	sm := NewMemorySlowmode(func() time.Time { return now })
+	ctx := t.Context()
+	first, _, err := sm.Acquire(ctx, 1, 2, time.Second)
+	if err != nil || first == nil {
+		t.Fatalf("first acquire failed: %v", err)
+	}
+	now = now.Add(time.Second)
+	second, _, err := sm.Acquire(ctx, 1, 2, time.Minute)
+	if err != nil || second == nil {
+		t.Fatalf("reacquire failed: %v", err)
+	}
+	if err := first(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if release, retry, err := sm.Acquire(ctx, 1, 2, time.Minute); err != nil || release != nil || retry != time.Minute {
+		t.Fatalf("late release changed newer cooldown: acquired=%v retry=%v err=%v", release != nil, retry, err)
+	}
+	if err := second(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if release, _, err := sm.Acquire(ctx, 1, 2, time.Minute); err != nil || release == nil {
+		t.Fatalf("owner failed to release cooldown: %v", err)
 	}
 }
 

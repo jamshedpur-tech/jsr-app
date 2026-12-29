@@ -388,9 +388,11 @@ func (s *PGStore) ToggleReaction(ctx context.Context, in ReactionInput, maxEmoji
 				present  bool
 			)
 			if err := tx.QueryRow(ctx, `
-SELECT count(DISTINCT emoji), COALESCE(bool_or(emoji = $3), FALSE)
-FROM message_reactions WHERE channel_id = $1 AND message_id = $2`,
-				in.ChannelID, in.MessageID, in.Emoji).Scan(&distinct, &present); err != nil {
+SELECT count(DISTINCT r.emoji), COALESCE(bool_or(r.emoji = $3), FALSE)
+FROM message_reactions r LEFT JOIN users u ON u.id = r.user_id
+WHERE r.channel_id = $1 AND r.message_id = $2
+  AND (r.user_id = $4 OR NOT COALESCE(u.is_shadowbanned, FALSE))`,
+				in.ChannelID, in.MessageID, in.Emoji, in.UserID).Scan(&distinct, &present); err != nil {
 				return fmt.Errorf("count reactions: %w", err)
 			}
 			if !present && distinct >= int64(maxEmojis) {

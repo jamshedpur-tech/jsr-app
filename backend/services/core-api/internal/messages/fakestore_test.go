@@ -244,7 +244,8 @@ func (s *fakeStore) ToggleReaction(_ context.Context, in ReactionInput, maxEmoji
 	} else {
 		distinct := map[string]bool{}
 		for _, r := range s.reactions {
-			if r.ChannelID == in.ChannelID && r.MessageID == in.MessageID {
+			if r.ChannelID == in.ChannelID && r.MessageID == in.MessageID &&
+				(r.UserID == in.UserID || !s.users[r.UserID].Shadowbanned) {
 				distinct[r.Emoji] = true
 			}
 		}

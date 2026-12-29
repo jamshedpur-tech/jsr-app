@@ -231,14 +231,15 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request, uid int64) {
 		return
 	}
 
-	acquired := false
+	var releaseSlot SlowmodeRelease
 	if acc.SlowmodeSec > 0 {
-		ok, retry, err := h.slowmode.Acquire(ctx, req.ChannelId, uid, time.Duration(acc.SlowmodeSec)*time.Second)
+		var retry time.Duration
+		releaseSlot, retry, err = h.slowmode.Acquire(ctx, req.ChannelId, uid, time.Duration(acc.SlowmodeSec)*time.Second)
 		if err != nil {
 			h.internal(w, r, "slowmode", err)
 			return
 		}
-		if !ok {
+		if releaseSlot == nil {
 			// A concurrent retry of this same send may hold the slot; answer
 			// it like any other replay.
 			if existing, err := h.store.FindByNonce(ctx, req.ChannelId, uid, nonce); err == nil {
@@ -249,11 +250,10 @@ func (h *Handler) send(w http.ResponseWriter, r *http.Request, uid int64) {
 			httpx.WriteError(w, http.StatusTooManyRequests, CodeSlowmode, "slowmode is enabled in this channel")
 			return
 		}
-		acquired = true
 	}
 	release := func() {
-		if acquired {
-			if err := h.slowmode.Release(context.WithoutCancel(ctx), req.ChannelId, uid); err != nil {
+		if releaseSlot != nil {
+			if err := releaseSlot(context.WithoutCancel(ctx)); err != nil {
 				h.log.LogAttrs(ctx, slog.LevelWarn, "messages: release slowmode", slog.String("error", err.Error()))
 			}
 		}
@@ -394,7 +394,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request, uid int64) {
 		Mentions:  mentions,
 		ViewerID:  uid,
 	}, func(m *Record) ([]OutboxEvent, error) {
-		if m.Author.Shadowbanned {
+		if acc.User.Shadowbanned || m.Author.Shadowbanned {
 			return nil, nil
 		}
 		payload, err := marshalFrame(&jsrv1.ServerFrame{Payload: &jsrv1.ServerFrame_MessageUpdated{
@@ -463,7 +463,7 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request, uid int64) {
 		h.internal(w, r, "load message", err)
 		return
 	}
-	moderator := canModerate(acc.RoleBits)
+	moderator := !acc.User.Shadowbanned && canModerate(acc.RoleBits)
 	if err != nil || (!visibleTo(rec, uid) && !moderator) {
 		notFound(w, "message not found")
 		return
@@ -479,8 +479,8 @@ func (h *Handler) remove(w http.ResponseWriter, r *http.Request, uid int64) {
 
 	var emitted bool
 	_, _, err = h.store.DeleteMessage(ctx, channelID, msgID, func(m *Record) ([]OutboxEvent, error) {
-		if m.Author.Shadowbanned {
-			return nil, nil // nobody else ever saw it
+		if acc.User.Shadowbanned || m.Author.Shadowbanned {
+			return nil, nil
 		}
 		payload, err := marshalFrame(&jsrv1.ServerFrame{Payload: &jsrv1.ServerFrame_MessageDeleted{
 			MessageDeleted: &jsrv1.MessageDeleted{ChannelId: m.ChannelID, MessageId: m.ID},
