@@ -47,6 +47,7 @@ fun OnboardingProfileScreen(state: AuthUiState, onAction: (AuthAction) -> Unit) 
         )
         Text("Locality & role · Optional", Modifier.padding(top = Xl), style = MessageAuthor)
         FlowRow(
+            modifier = Modifier.padding(top = Sm),
             horizontalArrangement = Arrangement.spacedBy(Sm),
             verticalArrangement = Arrangement.spacedBy(Sm),
         ) {

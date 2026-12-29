@@ -114,7 +114,7 @@ fun IntroSplashScreen(skipImmediately: Boolean, onFinished: () -> Unit) {
         }
         Text(
             "Tap to enter", Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(Lg),
-            style = BadgeLabel, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = BadgeLabel, color = TextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
 }

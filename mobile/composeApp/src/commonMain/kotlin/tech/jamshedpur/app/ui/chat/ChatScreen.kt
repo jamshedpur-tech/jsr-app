@@ -36,17 +36,17 @@ fun ChatScreen(
                 WelcomeCard(state.channelName, state.isAnnouncement, Modifier.align(Alignment.Center))
             } else {
                 Timeline(state.items, state.isLoadingHistory, state.canSend, actions, listState, attachmentSlot)
-                val scope = rememberCoroutineScope()
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = listState.canScrollBackward,
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(Md),
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                ) {
-                    JumpToBottomPill(state.unreadJumpCount) {
-                        scope.launch { listState.animateScrollToItem(0) }
-                    }
-                }
+            }
+        }
+        val scope = rememberCoroutineScope()
+        androidx.compose.animation.AnimatedVisibility(
+            visible = state.items.isNotEmpty() && listState.canScrollBackward,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(vertical = Sm),
+            enter = fadeIn(),
+            exit = fadeOut(),
+        ) {
+            JumpToBottomPill(state.unreadJumpCount) {
+                scope.launch { listState.animateScrollToItem(0) }
             }
         }
         TypingIndicator(state.typingUsers)
