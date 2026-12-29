@@ -41,6 +41,8 @@ import tech.jamshedpur.app.ui.radar.OneShotLocation
  * Construct it as an activity field: [ComponentActivity.registerForActivityResult] must run
  * before the activity is STARTED.
  */
+// Dispatches permissions directly through ComponentActivity, without FragmentActivity.
+@SuppressLint("InvalidFragmentVersionForActivityResult")
 class AndroidOneShotLocation(private val activity: ComponentActivity) : OneShotLocation {
     private var grant: CompletableDeferred<Map<String, Boolean>>? = null
     private val launcher = activity.registerForActivityResult(

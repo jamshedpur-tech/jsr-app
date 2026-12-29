@@ -168,7 +168,11 @@ private fun Workspace(
 
     var radarOpen by rememberSaveable { mutableStateOf(false) }
     val radar = container.mapRadarStore
-    val tileSource = remember(tileBaseUrl) { tileBaseUrl.takeIf { it.isNotBlank() }?.let { RasterTileSource(it) } }
+    val tileSource = remember(tileBaseUrl) {
+        tileBaseUrl.takeIf { it.isNotBlank() }?.let {
+            if ("{z}" in it) RasterTileSource(baseUrl = "", urlTemplate = it) else RasterTileSource(it)
+        }
+    }
     val currentRegisterBack by rememberUpdatedState(registerBack)
     DisposableEffect(radar, radarOpen) {
         if (!radarOpen) return@DisposableEffect onDispose {}
