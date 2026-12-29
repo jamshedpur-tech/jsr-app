@@ -101,7 +101,7 @@ internal data class Timeline(
     val media: Map<String, MediaAttachmentUi>,
 )
 
-internal fun List<Message>.timeline(userId: Long?): Timeline {
+internal fun List<Message>.timeline(userId: Long?, mediaBaseUrl: String): Timeline {
     val originals = associateBy { it.server_id }
     val timestamps = associate { it.local_id.toString() to it.created_at_ms }
     val media = mutableMapOf<String, MediaAttachmentUi>()
@@ -130,7 +130,7 @@ internal fun List<Message>.timeline(userId: Long?): Timeline {
                 })
             },
             attachments = if (deleted) emptyList() else Attachment.ADAPTER.readCached(row.attachments_json).map { file ->
-                val url = file.url.ifBlank { "https://cdn.jamshedpur.tech/${file.object_key}" }
+                val url = file.url.ifBlank { "${mediaBaseUrl.trimEnd('/')}/${file.object_key.trimStart('/')}" }
                 val key = file.object_key.ifBlank { url }
                 media[key] = MediaAttachmentUi(key, url, file.content_type, file.width, file.height, file.size_bytes)
                 ChatAttachmentUi(key, url, file.width, file.height, file.size_bytes)

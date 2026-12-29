@@ -47,6 +47,7 @@ fun JsrApp(
     showDevQuickLogin: Boolean = false,
     onPickImageAttachment: ((onPicked: (localUri: String, fileName: String, sizeBytes: Long) -> Unit) -> Unit)? = null,
     onGoogleSignInRequested: ((onIdToken: (String) -> Unit) -> Unit)? = null,
+    mediaBaseUrl: String = "https://cdn.jamshedpur.tech",
 ) {
     JsrTheme {
         InstallJsrImageLoader { add(KtorNetworkFetcherFactory()) }
@@ -64,7 +65,7 @@ fun JsrApp(
                 if (!auth.isAuthenticated || auth.needsOnboarding) {
                     SignIn(container.authStore, auth, showDevQuickLogin, onGoogleSignInRequested)
                 } else key(container.workspaceStore) {
-                    Workspace(container, auth, onPickImageAttachment)
+                    Workspace(container, auth, onPickImageAttachment, mediaBaseUrl)
                 }
             }
         }
@@ -115,7 +116,12 @@ private enum class Panel { Discover, Profile, Members }
 
 @Suppress("DEPRECATION") // Common Compose text clipboard API.
 @Composable
-private fun Workspace(container: JsrAppContainer, auth: AuthStoreState, picker: ImagePicker?) {
+private fun Workspace(
+    container: JsrAppContainer,
+    auth: AuthStoreState,
+    picker: ImagePicker?,
+    mediaBaseUrl: String,
+) {
     val store = container.workspaceStore
     val workspace by store.state.collectAsState()
     val shell = remember(workspace, auth.currentUser) { workspace.toShellUiState(auth.currentUser) }
@@ -158,7 +164,7 @@ private fun Workspace(container: JsrAppContainer, auth: AuthStoreState, picker: 
                     TextButton(store::refreshBootstrap, Modifier.padding(horizontal = Lg)) { Text("Refresh") }
                 }
             } else key(channel.id) {
-                ChannelChat(container, channel, workspace, auth.currentUser?.id, picker,
+                ChannelChat(container, channel, workspace, auth.currentUser?.id, picker, mediaBaseUrl,
                     menu, members, copy, notify, { report = it }, { image = it })
             }
         }
@@ -251,6 +257,7 @@ private fun ChannelChat(
     workspace: WorkspaceStoreState,
     userId: Long?,
     picker: ImagePicker?,
+    mediaBaseUrl: String,
     menu: () -> Unit,
     members: () -> Unit,
     copy: (String) -> Unit,
@@ -262,7 +269,9 @@ private fun ChannelChat(
     val chat by store.state.collectAsState()
     // Selection and the channel's SQL observers advance independently.
     if (chat.channelId != channel.id) return
-    val timeline = remember(chat.messages, userId) { chat.messages.timeline(userId) }
+    val timeline = remember(chat.messages, userId, mediaBaseUrl) {
+        chat.messages.timeline(userId, mediaBaseUrl)
+    }
     val authors = remember(workspace.members) { workspace.members.associateBy { it.user_id } }
     val ui = chat.toChatUiState(channel, authors, userId, timeline)
     val list = rememberLazyListState()
