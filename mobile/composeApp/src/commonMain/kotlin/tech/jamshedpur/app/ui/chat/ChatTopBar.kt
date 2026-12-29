@@ -32,6 +32,7 @@ fun ChatTopBar(
     onMenu: () -> Unit,
     onMembers: () -> Unit,
     modifier: Modifier = Modifier,
+    onRadar: (() -> Unit)? = null,
 ) {
     Column(modifier.background(CanvasBlack).statusBarsPadding()) {
         Row(
@@ -50,6 +51,7 @@ fun ChatTopBar(
                 )
                 if (!channelTopic.isNullOrBlank()) ChatLabel(channelTopic, style = SupportingText)
             }
+            if (onRadar != null) OledIconButton(JsrIcons.Radar, "Jamshedpur Radar", onRadar, tint = TextSecondary)
             OledIconButton(JsrIcons.Users, "Show members", onMembers, tint = TextSecondary)
         }
         Spacer(Modifier.fillMaxWidth().height(1.dp).background(HairlineBorder))

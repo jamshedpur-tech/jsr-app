@@ -31,7 +31,7 @@ fun ChatScreen(
     attachmentSlot: @Composable (List<ChatAttachmentUi>) -> Unit = { AttachmentSummary(it) },
 ) {
     Column(modifier.fillMaxSize().background(CanvasBlack)) {
-        ChatTopBar(state.channelName, state.channelTopic, actions.onMenu, actions.onMembers)
+        ChatTopBar(state.channelName, state.channelTopic, actions.onMenu, actions.onMembers, onRadar = actions.onRadar)
         ConnectionStatusBanner(state.connectionBanner)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (state.items.isEmpty() && !state.isLoadingHistory) {

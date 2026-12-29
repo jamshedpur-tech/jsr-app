@@ -19,6 +19,7 @@ kotlin {
 
     sourceSets.commonMain.dependencies {
         implementation(project(":shared"))
+        implementation(project(":mapEngine"))
         implementation(libs.compose.runtime)
         implementation(libs.compose.foundation)
         implementation(libs.compose.ui)

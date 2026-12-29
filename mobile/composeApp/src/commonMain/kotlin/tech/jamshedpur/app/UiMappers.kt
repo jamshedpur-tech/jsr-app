@@ -11,6 +11,12 @@ import tech.jamshedpur.app.ui.auth.AuthStep
 import tech.jamshedpur.app.ui.auth.AuthUiState
 import tech.jamshedpur.app.ui.chat.*
 import tech.jamshedpur.app.ui.media.MediaAttachmentUi
+import tech.jamshedpur.app.ui.members.publicHandle
+import tech.jamshedpur.app.ui.radar.GeoFix
+import tech.jamshedpur.app.ui.radar.RadarCategory
+import tech.jamshedpur.app.ui.radar.RadarChannelOption
+import tech.jamshedpur.app.ui.radar.RadarPinUi
+import tech.jamshedpur.app.ui.radar.RadarUiState
 import tech.jamshedpur.app.ui.profile.ConnectionDiagnostics
 import tech.jamshedpur.app.ui.profile.ConnectionState
 import tech.jamshedpur.app.ui.shell.*
@@ -79,6 +85,70 @@ internal fun WorkspaceStoreState.toShellUiState(user: UserProfile?): ShellUiStat
         connectionLabel = defaultConnectionLabel(connectionState.status),
         isOnline = connectionState == WsConnectionState.LIVE,
         connectionStatus = connectionState.status,
+    )
+}
+
+internal fun RadarPin.toRadarPinUi(userId: Long?, joinedCommunityIds: Set<Long>): RadarPinUi? {
+    val radarCategory = RadarCategory.fromWire(category) ?: return null
+    val communityId = linkedCommunityId?.takeIf { it != 0L }
+    return RadarPinUi(
+        localId = localId,
+        serverId = serverId,
+        category = radarCategory,
+        title = title,
+        description = description,
+        lat = lat,
+        lng = lng,
+        authorId = authorId,
+        authorName = authorDisplayName.ifBlank { publicHandle(authorHandle).orEmpty() },
+        createdAtMs = createdAtMs,
+        expiresAtMs = expiresAtMs,
+        permanent = permanent,
+        confirmCount = confirmCount.toInt(),
+        clearCount = clearCount.toInt(),
+        myVote = myVote.toInt(),
+        votePending = votePending,
+        linkedCommunityId = communityId,
+        linkedChannelId = linkedChannelId?.takeIf { it != 0L },
+        linkedChannelName = linkedChannelName,
+        linkedCommunityJoined = communityId != null && communityId in joinedCommunityIds,
+        isOwn = userId != null && authorId == userId,
+        isPending = isPending,
+        isFailed = isFailed,
+    )
+}
+
+/**
+ * Radar screen state. Pins may link only to channels of public communities (the server enforces
+ * this), so the linker offers the selected community's text channels when that community is public.
+ * Moderator status is not exposed to the client, so Tolls/Infra stays disabled in the form.
+ */
+internal fun MapRadarStoreState.toRadarUiState(
+    workspace: WorkspaceStoreState,
+    userId: Long?,
+    nowMs: Long,
+    isLocating: Boolean,
+    userLocation: GeoFix?,
+    locationSeq: Int,
+): RadarUiState {
+    val joined = workspace.communities.mapTo(HashSet()) { it.id }
+    val current = workspace.communities.find { it.id == workspace.selectedCommunityId }
+    val linkable = if (current == null || current.is_public == 0L) emptyList() else workspace.channels
+        .filter { it.community_id == current.id && it.kind != ChannelKind.CHANNEL_KIND_VOICE.value.toLong() }
+        .map { RadarChannelOption(current.id, it.id, it.name, current.name) }
+    return RadarUiState(
+        pins = pins.mapNotNull { it.toRadarPinUi(userId, joined) },
+        counts = counts.entries.mapNotNull { (wire, count) -> RadarCategory.fromWire(wire)?.let { it to count } }.toMap(),
+        filter = filter?.let(RadarCategory::fromWire),
+        connectionStatus = connectionState.status,
+        selectedPin = selectedPin?.toRadarPinUi(userId, joined),
+        nowMs = nowMs,
+        isSyncing = isSyncing,
+        isLocating = isLocating,
+        userLocation = userLocation,
+        locationSeq = locationSeq,
+        canPostInfra = false,
+        linkableChannels = linkable,
     )
 }
 

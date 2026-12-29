@@ -43,7 +43,7 @@ private val MinDrawerWidth = 256.dp
 private val MaxDrawerWidth = 336.dp
 
 /** Expanded window size class: the navigation pane becomes permanent from here on. */
-private val ExpandedShellMinWidth = 840.dp
+internal val ExpandedShellMinWidth = 840.dp
 private val PermanentPaneWidth = 336.dp
 
 private val DrawerShape = RoundedCornerShape(topEnd = Lg, bottomEnd = Lg)
@@ -63,7 +63,10 @@ internal fun shellDrawerWidth(screenWidth: Dp): Dp =
  * [ModalNavigationDrawer]; expanded windows (>= 840dp) keep it permanently beside the chat.
  *
  * [chatContent] receives `onOpenDrawer` (a no-op when the pane is permanent) and `onOpenMembers`.
- * Picking a channel closes the modal drawer; picking a community keeps it open.
+ * Picking a channel or Radar closes the modal drawer; picking a community keeps it open.
+ *
+ * [onOpenRadar] adds the pinned Jamshedpur Radar tile to the rail; [isRadarActive] selects it.
+ * Pass [drawerGesturesEnabled] = false while Radar is open so map pans never drag the drawer.
  */
 @Composable
 fun MainShellScreen(
@@ -80,6 +83,9 @@ fun MainShellScreen(
     onOpenSettings: () -> Unit = {},
     onOpenMembers: () -> Unit = {},
     drawerState: DrawerState = rememberDrawerState(DrawerValue.Closed),
+    isRadarActive: Boolean = false,
+    onOpenRadar: (() -> Unit)? = null,
+    drawerGesturesEnabled: Boolean = true,
     chatContent: @Composable (onOpenDrawer: () -> Unit, onOpenMembers: () -> Unit) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -97,6 +103,8 @@ fun MainShellScreen(
                     onOpenProfile = onOpenProfile,
                     onShareInvite = { sheet = ShellSheet.Invite },
                     onOpenSettings = onOpenSettings,
+                    isRadarActive = isRadarActive,
+                    onOpenRadar = onOpenRadar,
                     modifier = Modifier
                         .width(PermanentPaneWidth)
                         .fillMaxHeight()
@@ -132,11 +140,21 @@ fun MainShellScreen(
                             onOpenProfile = onOpenProfile,
                             onShareInvite = { sheet = ShellSheet.Invite },
                             onOpenSettings = onOpenSettings,
+                            isRadarActive = isRadarActive,
+                            onOpenRadar = onOpenRadar?.let { open ->
+                                {
+                                    open()
+                                    scope.launch { drawerState.close() }
+                                }
+                            },
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
                 },
                 drawerState = drawerState,
+                // Disabled only while closed, where an edge swipe would fight map pans. An open
+                // drawer still closes by swipe or scrim tap.
+                gesturesEnabled = drawerGesturesEnabled || drawerState.isOpen,
                 scrimColor = DrawerScrim,
             ) {
                 chatContent({ scope.launch { drawerState.open() } }, onOpenMembers)
@@ -178,6 +196,8 @@ private fun ShellNavigationPane(
     onShareInvite: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    isRadarActive: Boolean = false,
+    onOpenRadar: (() -> Unit)? = null,
 ) {
     val initials = state.currentUserInitials
     Row(modifier) {
@@ -190,11 +210,13 @@ private fun ShellNavigationPane(
             onDiscover = onDiscover,
             onAddCommunity = onAddCommunity,
             onOpenProfile = onOpenProfile,
+            isRadarActive = isRadarActive,
+            onOpenRadar = onOpenRadar,
         )
         ChannelSidebar(
             community = state.selectedCommunity,
             channels = state.channels,
-            selectedChannelId = state.selectedChannelId,
+            selectedChannelId = if (isRadarActive) null else state.selectedChannelId,
             currentUserDisplayName = state.currentUserDisplayName,
             currentUserHandle = state.currentUserHandle,
             currentUserInitials = initials,

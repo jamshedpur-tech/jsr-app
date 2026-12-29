@@ -95,6 +95,32 @@ object JsrIcons {
         "M20 3V9H14M20 9A9 9 0 1 0 20.5 15M12 8V12.5M12 16V16.2",
     )
     val Plus by icon("Plus", "M12 4V20M4 12H20")
+    val Minus by icon("Minus", "M4 12H20")
+
+    /** Radar rings with a sweep line. */
+    val Radar by icon(
+        "Radar",
+        DIAL + "M12 7A5 5 0 1 1 12 17A5 5 0 1 1 12 7ZM12 12L18.7 5.3M12 12H12.01",
+    )
+
+    /** Target ring with four ticks, for "My location". */
+    val Locate by icon(
+        "Locate",
+        "M12 5A7 7 0 1 1 12 19A7 7 0 1 1 12 5ZM12 1.5V5M12 19V22.5M1.5 12H5M19 12H22.5" +
+            "M12 10.5A1.5 1.5 0 1 1 12 13.5A1.5 1.5 0 1 1 12 10.5Z",
+    )
+
+    val MapPin by icon(
+        "MapPin",
+        "M12 22C12 22 4.5 14.5 4.5 9.5A7.5 7.5 0 0 1 19.5 9.5C19.5 14.5 12 22 12 22Z" +
+            "M12 6.8A2.7 2.7 0 1 1 12 12.2A2.7 2.7 0 1 1 12 6.8Z",
+    )
+
+    /** Open crosshair for pin placement; the gap keeps the map point under it visible. */
+    val Crosshair by icon(
+        "Crosshair",
+        "M12 2V9M12 15V22M2 12H9M15 12H22M12 11A1 1 0 1 1 12 13A1 1 0 1 1 12 11Z",
+    )
 
     val ShareInvite by icon(
         "ShareInvite",

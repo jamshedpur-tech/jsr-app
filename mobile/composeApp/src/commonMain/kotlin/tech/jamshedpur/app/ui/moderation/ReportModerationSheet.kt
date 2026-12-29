@@ -56,6 +56,15 @@ sealed interface ReportTarget {
         val channelId: Long,
         val messageId: Long,
     ) : ReportTarget
+
+    /** A Jamshedpur Radar pin. [pinId] is the server id, sent as `map_pin_id`. */
+    data class MapPin(
+        override val userId: Long,
+        val titlePreview: String,
+        val pinId: Long,
+    ) : ReportTarget {
+        override val preview: String get() = titlePreview
+    }
 }
 
 private val reasons = listOf(
@@ -75,8 +84,14 @@ fun ReportModerationSheet(
     submitting: Boolean = false,
 ) {
     val message = target as? ReportTarget.Message
-    var reason by rememberSaveable(target.userId, message?.messageId) { mutableStateOf<String?>(null) }
-    var notes by rememberSaveable(target.userId, message?.messageId) { mutableStateOf("") }
+    val pin = target as? ReportTarget.MapPin
+    var reason by rememberSaveable(target.userId, message?.messageId, pin?.pinId) { mutableStateOf<String?>(null) }
+    var notes by rememberSaveable(target.userId, message?.messageId, pin?.pinId) { mutableStateOf("") }
+    val title = when (target) {
+        is ReportTarget.User -> "Report user"
+        is ReportTarget.Message -> "Report message"
+        is ReportTarget.MapPin -> "Report pin"
+    }
     val selected = reasons.firstOrNull { it.second.name == reason }?.second
 
     ModalBottomSheet(
@@ -93,7 +108,7 @@ fun ReportModerationSheet(
             verticalArrangement = Arrangement.spacedBy(Md),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (message == null) "Report user" else "Report message", Modifier.weight(1f), style = ScreenTitle)
+                Text(title, Modifier.weight(1f), style = ScreenTitle)
                 OledIconButton(JsrIcons.Close, "Close report", onDismissRequest)
             }
             Text(
@@ -135,6 +150,7 @@ fun ReportModerationSheet(
                             message_id = message?.messageId ?: 0L,
                             reason = selected,
                             notes = notes.trim(),
+                            map_pin_id = pin?.pinId ?: 0L,
                         ))
                     }
                 },

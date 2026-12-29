@@ -40,6 +40,8 @@ import tech.jamshedpur.app.ui.theme.HairlineBorder
 import tech.jamshedpur.app.ui.theme.JsrIcons
 import tech.jamshedpur.app.ui.theme.MessageAuthor
 import tech.jamshedpur.app.ui.theme.MinTouchTarget
+import tech.jamshedpur.app.ui.theme.MoltenAmber
+import tech.jamshedpur.app.ui.theme.MoltenAmberGlow
 import tech.jamshedpur.app.ui.theme.Sm
 import tech.jamshedpur.app.ui.theme.SurfaceHover
 import tech.jamshedpur.app.ui.theme.TextPrimary
@@ -66,6 +68,8 @@ fun CommunityRail(
     onAddCommunity: () -> Unit,
     onOpenProfile: () -> Unit,
     modifier: Modifier = Modifier,
+    isRadarActive: Boolean = false,
+    onOpenRadar: (() -> Unit)? = null,
 ) {
     Column(
         modifier
@@ -79,6 +83,11 @@ fun CommunityRail(
             },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        if (onOpenRadar != null) {
+            // Pinned outside the list so it never scrolls away.
+            RailRadarItem(isSelected = isRadarActive, onClick = onOpenRadar)
+            RailSeparator()
+        }
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(vertical = Sm),
@@ -92,19 +101,13 @@ fun CommunityRail(
             ) { community ->
                 RailCommunityItem(
                     community = community,
-                    isSelected = community.id == selectedCommunityId,
+                    isSelected = community.id == selectedCommunityId && !isRadarActive,
                     onClick = { onSelectCommunity(community.id) },
                 )
             }
         }
 
-        Box(
-            Modifier
-                .padding(vertical = Xs)
-                .width(RailSeparatorWidth)
-                .height(1.dp)
-                .background(HairlineBorder),
-        )
+        RailSeparator()
 
         Column(
             modifier = Modifier.padding(vertical = Sm),
@@ -120,6 +123,50 @@ fun CommunityRail(
                 icon = JsrIcons.Plus,
                 description = "Create or join a community",
                 onClick = onAddCommunity,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RailSeparator() {
+    Box(
+        Modifier
+            .padding(vertical = Xs)
+            .width(RailSeparatorWidth)
+            .height(1.dp)
+            .background(HairlineBorder),
+    )
+}
+
+/** Jamshedpur Radar entry, a tab like the communities below it, with an amber active indicator. */
+@Composable
+private fun RailRadarItem(isSelected: Boolean, onClick: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(top = Sm, bottom = Xs), contentAlignment = Alignment.Center) {
+        if (isSelected) {
+            Box(
+                Modifier.align(Alignment.CenterStart)
+                    .width(3.dp).height(32.dp)
+                    .background(MoltenAmber, CircleShape),
+            )
+        }
+        Box(
+            Modifier.size(RailItemSize)
+                .clip(TileShape)
+                .clickable(onClickLabel = "Open Jamshedpur Radar", role = Role.Tab, onClick = onClick)
+                .semantics {
+                    contentDescription = "Jamshedpur Radar"
+                    selected = isSelected
+                }
+                .padding((RailItemSize - TileSize) / 2)
+                .background(if (isSelected) MoltenAmberGlow else SurfaceHover, TileShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = JsrIcons.Radar,
+                contentDescription = null,
+                modifier = Modifier.size(Xl),
+                tint = if (isSelected) MoltenAmber else TextPrimary,
             )
         }
     }
