@@ -81,6 +81,9 @@ func (c *conn) ackRead(ctx context.Context, msg *pb.AckReadRequest) int {
 // membership. Validate the entire request before attaching any new subjects.
 func (c *conn) replaceChannels(ctx context.Context, ids []int64) int {
 	want := map[string]bool{natsub.UserDirect(c.claims.UserID): true}
+	if _, joined := c.subjects[natsub.MapDelta]; joined {
+		want[natsub.MapDelta] = true
+	}
 	if len(ids) > 0 {
 		data, status := c.request(ctx, "/v1/bootstrap", nil)
 		if status != 0 {

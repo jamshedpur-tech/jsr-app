@@ -125,6 +125,9 @@ func (h *Hub) leave(c *conn, subject string) {
 	defer h.mu.Unlock()
 	delete(c.subjects, subject)
 	t := h.topics[subject]
+	if t == nil {
+		return
+	}
 	delete(t.members, c)
 	if len(t.members) == 0 {
 		if err := t.unsubscribe(); err != nil {
