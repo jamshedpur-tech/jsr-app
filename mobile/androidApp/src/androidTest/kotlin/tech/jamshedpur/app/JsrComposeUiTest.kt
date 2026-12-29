@@ -4,9 +4,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import jsr.v1.Community
 import jsr.v1.CommunityMember
@@ -16,6 +23,7 @@ import jsr.v1.ReportReason
 import jsr.v1.UpdateProfileRequest
 import jsr.v1.UserProfile
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -34,6 +42,12 @@ import tech.jamshedpur.app.ui.moderation.ReportTarget
 import tech.jamshedpur.app.ui.profile.ConnectionDiagnostics
 import tech.jamshedpur.app.ui.profile.ConnectionState
 import tech.jamshedpur.app.ui.profile.ProfileSettingsScreen
+import tech.jamshedpur.app.ui.radar.RadarActions
+import tech.jamshedpur.app.ui.radar.RadarCategory
+import tech.jamshedpur.app.ui.radar.RadarPinDraft
+import tech.jamshedpur.app.ui.radar.RadarPinUi
+import tech.jamshedpur.app.ui.radar.RadarScreen
+import tech.jamshedpur.app.ui.radar.RadarUiState
 import tech.jamshedpur.app.ui.shell.ChannelUi
 import tech.jamshedpur.app.ui.shell.CommunityUi
 import tech.jamshedpur.app.ui.shell.MainShellScreen
@@ -444,5 +458,198 @@ class JsrComposeUiTest {
                 report,
             )
         }
+    }
+
+    // ---- Jamshedpur Radar ----------------------------------------------------------------------
+
+    private val radarNow = 1_767_000_000_000L
+
+    /** Sakchi, the map's default centre, so the marker is on screen without moving the camera. */
+    private fun radarPin(
+        localId: Long,
+        title: String,
+        category: RadarCategory = RadarCategory.Events,
+        lat: Double = 22.8046,
+        lng: Double = 86.2029,
+    ) = RadarPinUi(
+        localId = localId, serverId = localId * 10, category = category, title = title,
+        description = "Pandal hopping from Sakchi to Bistupur", lat = lat, lng = lng, authorId = 8,
+        authorName = "Ravi", createdAtMs = radarNow - 12 * 60_000L, expiresAtMs = radarNow + 3 * 3_600_000L,
+        confirmCount = 4, clearCount = 1,
+    )
+
+    private val radarTab = hasContentDescription("Jamshedpur Radar") and isSelectable()
+
+    private fun SemanticsNode.right() = positionInRoot.x + size.width
+
+    @Test
+    fun radarIsPinnedAboveCommunitiesAndReachableFromChat() {
+        val city = CommunityUi(1, "city", "City", "", "C", "", "City", 12)
+        val tech = CommunityUi(2, "tech", "Tech", "", "T", "", "Tech", 30)
+        var radarOpen by mutableStateOf(false)
+        var chatShortcutTaps = 0
+        render {
+            MainShellScreen(
+                ShellUiState(listOf(city, tech), selectedCommunityId = city.id),
+                onSelectCommunity = {}, onSelectChannel = {},
+                onCreateCommunity = {}, onJoinCommunity = {}, onCopyInviteCode = {}, onShareInvite = {},
+                isRadarActive = radarOpen,
+                onOpenRadar = { radarOpen = true },
+                drawerGesturesEnabled = !radarOpen,
+            ) { open, members ->
+                ChatTopBar("general", null, open, members, onRadar = { chatShortcutTaps++ })
+            }
+        }
+        // One tap from chat: the top-bar shortcut sits next to Members.
+        compose.onNode(hasContentDescription("Jamshedpur Radar") and !isSelectable()).assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, chatShortcutTaps) }
+
+        compose.onNodeWithContentDescription("Open channels").performClick()
+        val radar = compose.onNode(radarTab).assertIsDisplayed().assertIsNotSelected()
+        compose.onNodeWithContentDescription("City").assertIsSelected()
+        val radarTop = radar.fetchSemanticsNode().boundsInRoot.top
+        val firstCommunityTop = compose.onNodeWithContentDescription("City").fetchSemanticsNode().boundsInRoot.top
+        assertTrue(radarTop < firstCommunityTop)
+
+        radar.performClick()
+        compose.runOnIdle { assertTrue(radarOpen) }
+        // Only one tab is ever selected: Radar, not the community underneath it.
+        radar.assertIsSelected()
+        compose.onNodeWithContentDescription("City").assertIsNotSelected()
+        compose.onNodeWithContentDescription("Open channels").assertIsDisplayed()
+    }
+
+    @Test
+    fun radarChromeFitsCompactPhoneAtLargeFont() {
+        val pins = listOf(
+            radarPin(1, "Pandal walk"),
+            radarPin(2, "Waterlogging near Sakchi Golchakkar", RadarCategory.Traffic, lat = 22.8050),
+        )
+        val counts = mapOf(RadarCategory.Events to 1, RadarCategory.Traffic to 1, RadarCategory.Utilities to 3)
+        render {
+            DeviceConfigurationOverride(
+                DeviceConfigurationOverride.ForcedSize(DpSize(360.dp, 640.dp)) then
+                    DeviceConfigurationOverride.FontScale(1.3f),
+            ) {
+                RadarScreen(
+                    RadarUiState(pins = pins, counts = counts, nowMs = radarNow),
+                    RadarActions(onMenu = {}, onRequestLocation = {}),
+                )
+            }
+        }
+        val map = compose.onNodeWithContentDescription("Map of Jamshedpur").fetchSemanticsNode()
+        val left = map.positionInRoot.x
+        val right = map.right()
+        val pxPerDp = map.size.width / 360f
+        val minTarget = 48 * pxPerDp - 1f
+
+        // Every tap target outside the scrolling chip row is >= 48dp tall and fully on screen.
+        val chips = hasContentDescription("Pin categories")
+        val targets = compose.onAllNodes(hasClickAction() and !hasAnyAncestor(chips)).fetchSemanticsNodes()
+        assertTrue(targets.size >= 7)
+        targets.forEach { node ->
+            assertTrue("Target ${node.config} is under 48dp", node.size.height >= minTarget)
+            assertTrue("Target ${node.config} overflows", node.positionInRoot.x >= left - 1f && node.right() <= right + 1f)
+        }
+        listOf("Open channels", "Zoom in", "Zoom out", "My location").forEach {
+            val node = compose.onNodeWithContentDescription(it).assertIsDisplayed().fetchSemanticsNode()
+            assertTrue(node.size.width >= minTarget && node.right() <= right + 1f)
+        }
+        compose.onNodeWithText("Pin").assertIsDisplayed().assertHasClickAction()
+
+        // The title fits without clipping or ellipsis.
+        val title = compose.onNodeWithText("Jamshedpur Radar").assertIsDisplayed().fetchSemanticsNode()
+        assertTrue(title.textLayout().isFullyShown())
+        assertTrue(title.right() <= right)
+
+        // The chip row scrolls instead of overflowing; the last chip is reachable and keeps 48dp.
+        compose.onNode(hasScrollToIndexAction() and chips).performScrollToNode(hasText("Utilities"))
+        val utilities = compose.onNodeWithText("Utilities").assertIsDisplayed()
+        utilities.performClick()
+        val chip = utilities.fetchSemanticsNode()
+        assertTrue(chip.size.height >= minTarget && chip.right() <= right + 1f)
+
+        // The OSM credit is shown in full and never covered by the controls.
+        val credit = compose.onNodeWithText("© OpenStreetMap contributors").assertIsDisplayed()
+        assertTrue(compose.onNodeWithText("© OpenStreetMap contributors", useUnmergedTree = true)
+            .fetchSemanticsNode().textLayout().isFullyShown())
+        val creditBounds = credit.fetchSemanticsNode().boundsInRoot
+        listOf("Zoom in", "Zoom out", "My location", "Open channels").forEach {
+            val control = compose.onNodeWithContentDescription(it).fetchSemanticsNode().boundsInRoot
+            assertFalse("$it overlaps the map credit", control.overlaps(creditBounds))
+        }
+    }
+
+    private fun SemanticsNode.textLayout(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        val getLayout = checkNotNull(config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action)
+        assertTrue(getLayout(results))
+        return results.single()
+    }
+
+    // didOverflowWidth is unreliable for ellipsized text (laid out at max width, then shrunk).
+    private fun TextLayoutResult.isFullyShown() =
+        !didOverflowHeight && (0 until lineCount).none { isLineEllipsized(it) }
+
+    @Test
+    fun pinDetailVotesAndOpensLinkedChannel() {
+        val pin = radarPin(5, "Durga Puja pandal walk").copy(
+            linkedCommunityId = 2, linkedChannelId = 21, linkedChannelName = "general", linkedCommunityJoined = true,
+        )
+        var state by mutableStateOf(RadarUiState(pins = listOf(pin), counts = mapOf(RadarCategory.Events to 1), nowMs = radarNow))
+        val votes = mutableListOf<Pair<Long, Int>>()
+        var opened: Pair<Long, Long>? = null
+        render {
+            RadarScreen(state, RadarActions(
+                onSelectPin = { id -> state = state.copy(selectedPin = state.pins.find { it.localId == id }) },
+                onVote = { id, value -> votes += id to value },
+                onOpenChannel = { community, channel -> opened = community to channel },
+            ))
+        }
+        // A finger tap on the marker reaches the map's hit tester through the accessibility node.
+        compose.onNodeWithContentDescription("Event: Durga Puja pandal walk", substring = true)
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+            .performClick()
+        compose.onNodeWithText("Durga Puja pandal walk").assertIsDisplayed()
+        compose.onNodeWithText("12m ago", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Cleared · 1").assertIsEnabled()
+        compose.onNodeWithText("Still active · 4").assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf(5L to 1), votes) }
+        compose.onNodeWithText("Report").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Open #general").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(2L to 21L, opened) }
+    }
+
+    @Test
+    fun dropPinRequiresTitleAndShowsTtlPreview() {
+        var dropped: RadarPinDraft? = null
+        render { RadarScreen(RadarUiState(nowMs = radarNow), RadarActions(onDropPin = { dropped = it })) }
+        compose.onNodeWithText("Pin").performClick()
+        compose.onNodeWithContentDescription("Pin location").assertIsDisplayed()
+        compose.onNodeWithText("Place here").performClick()
+
+        // The CTA sits in the IME-pinned bar outside the scroll and stays disabled without a title.
+        val drop = compose.onNodeWithText("Drop pin")
+        drop.assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("Auto-expires in 90 min").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Toll / infrastructure").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText("Utility alert").performScrollTo().performClick()
+        compose.onNodeWithText("Expires in 6 h").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Event").performScrollTo().performClick()
+        compose.onNodeWithText("expires in 3 h", substring = true).performScrollTo().assertIsDisplayed()
+
+        compose.onNodeWithText("Title").performScrollTo().performTextInput("   ")
+        drop.assertIsNotEnabled()
+        compose.onNodeWithText("Title").performTextReplacement("Bistupur food walk")
+        drop.assertIsDisplayed().assertIsEnabled().performClick()
+        compose.runOnIdle {
+            val draft = checkNotNull(dropped)
+            assertEquals(RadarCategory.Events, draft.category)
+            assertEquals("Bistupur food walk", draft.title)
+            assertEquals(radarNow + 3 * 3_600_000L, draft.endsAtMs)
+            assertEquals(22.8046, draft.lat, 0.01)
+            assertEquals(86.2029, draft.lng, 0.01)
+        }
+        drop.assertDoesNotExist()
     }
 }

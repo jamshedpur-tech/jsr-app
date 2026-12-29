@@ -8,6 +8,13 @@ if (file("google-services.json").isFile) {
     apply(plugin = libs.plugins.google.services.get().pluginId)
 }
 
+// Radar basemap tiles, e.g. -PjsrTileBaseUrl=https://tiles.jamshedpur.tech/v1 for staging builds.
+// Empty keeps the offline schematic backdrop and makes no tile requests.
+val tileBaseUrl = providers.gradleProperty("jsrTileBaseUrl").getOrElse("").trim()
+require(tileBaseUrl.isEmpty() || Regex("https?://[^\\s\"\\\\]+").matches(tileBaseUrl)) {
+    "jsrTileBaseUrl must be an http(s) URL without quotes, backslashes or spaces"
+}
+
 android {
     namespace = "tech.jamshedpur.app"
     compileSdk {
@@ -21,6 +28,7 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        buildConfigField("String", "TILE_BASE_URL", "\"$tileBaseUrl\"")
     }
 
     buildFeatures {

@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import tech.jamshedpur.app.location.AndroidOneShotLocation
 import tech.jamshedpur.shared.state.JsrAppContainer
 
 // This activity dispatches results directly through ComponentActivity, without FragmentActivity.
@@ -38,6 +40,15 @@ class MainActivity : ComponentActivity() {
         onPicked = null
         if (uri != null && callback != null) queueImage(uri, callback)
     }
+    private val location = AndroidOneShotLocation(this)
+
+    // Enabled only while Jamshedpur Radar is open, so system back closes Radar before the app.
+    private var radarBack: (() -> Unit)? = null
+    private val radarBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            radarBack?.invoke()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val splash = installSplashScreen()
@@ -46,6 +57,7 @@ class MainActivity : ComponentActivity() {
         val warm = savedInstanceState != null || app.warmed ||
             (BuildConfig.DEBUG && intent.getBooleanExtra("JSR_SKIP_INTRO", false))
         splash.setKeepOnScreenCondition { app.container == null }
+        onBackPressedDispatcher.addCallback(this, radarBackCallback)
         lifecycleScope.launch {
             val container = app.open(intent)
             setContent {
@@ -54,6 +66,12 @@ class MainActivity : ComponentActivity() {
                     skipIntroInitially = warm,
                     showDevQuickLogin = BuildConfig.DEBUG,
                     mediaBaseUrl = BuildConfig.MEDIA_BASE_URL,
+                    tileBaseUrl = BuildConfig.TILE_BASE_URL,
+                    location = location,
+                    onRegisterBackHandler = { handler ->
+                        radarBack = handler
+                        radarBackCallback.isEnabled = handler != null
+                    },
                     onPickImageAttachment = { callback ->
                         onPicked = callback
                         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))

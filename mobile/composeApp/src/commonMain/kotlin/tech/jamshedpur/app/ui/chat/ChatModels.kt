@@ -96,4 +96,5 @@ class ChatActions(
     val onAttach: () -> Unit,
     val onTextChange: (String) -> Unit,
     val onSend: () -> Unit,
+    val onRadar: (() -> Unit)? = null,
 )

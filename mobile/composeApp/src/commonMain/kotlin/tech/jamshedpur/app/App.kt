@@ -25,6 +25,7 @@ import jsr.v1.Attachment
 import jsr.v1.CommunityMember
 import jsr.v1.UserProfile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import tech.jamshedpur.app.ui.auth.*
 import tech.jamshedpur.app.ui.chat.*
@@ -37,8 +38,18 @@ import tech.jamshedpur.app.ui.members.publicHandle
 import tech.jamshedpur.app.ui.moderation.ReportModerationSheet
 import tech.jamshedpur.app.ui.moderation.ReportTarget
 import tech.jamshedpur.app.ui.profile.ProfileSettingsScreen
+import tech.jamshedpur.app.ui.radar.GeoFix
+import tech.jamshedpur.app.ui.radar.LocationOutcome
+import tech.jamshedpur.app.ui.radar.OneShotLocation
+import tech.jamshedpur.app.ui.radar.RadarActions
+import tech.jamshedpur.app.ui.radar.RadarScreen
+import tech.jamshedpur.app.ui.radar.failureMessage
 import tech.jamshedpur.app.ui.shell.*
 import tech.jamshedpur.app.ui.theme.*
+import tech.jamshedpur.map.geo.JamshedpurBounds
+import tech.jamshedpur.map.geo.LatLng
+import tech.jamshedpur.map.tiles.RasterTileSource
+import tech.jamshedpur.map.tiles.TileSource
 import tech.jamshedpur.shared.db.JsrQueries
 import tech.jamshedpur.shared.db.Pending_upload
 import tech.jamshedpur.shared.state.*
@@ -53,6 +64,9 @@ fun JsrApp(
     onPickImageAttachment: ((onPicked: (localUri: String, fileName: String, sizeBytes: Long) -> Unit) -> Unit)? = null,
     onGoogleSignInRequested: ((onIdToken: (String) -> Unit) -> Unit)? = null,
     mediaBaseUrl: String = "https://cdn.jamshedpur.tech",
+    tileBaseUrl: String = "",
+    location: OneShotLocation? = null,
+    onRegisterBackHandler: ((onBack: (() -> Unit)?) -> Unit)? = null,
 ) {
     JsrTheme {
         InstallJsrImageLoader { add(KtorNetworkFetcherFactory()) }
@@ -70,7 +84,8 @@ fun JsrApp(
                 if (!auth.isAuthenticated || auth.needsOnboarding) {
                     SignIn(container.authStore, auth, showDevQuickLogin, onGoogleSignInRequested)
                 } else key(container.workspaceStore) {
-                    Workspace(container, auth, onPickImageAttachment, mediaBaseUrl)
+                    Workspace(container, auth, onPickImageAttachment, mediaBaseUrl, tileBaseUrl, location,
+                        onRegisterBackHandler)
                 }
             }
         }
@@ -126,6 +141,9 @@ private fun Workspace(
     auth: AuthStoreState,
     picker: ImagePicker?,
     mediaBaseUrl: String,
+    tileBaseUrl: String,
+    location: OneShotLocation?,
+    registerBack: ((onBack: (() -> Unit)?) -> Unit)?,
 ) {
     val store = container.workspaceStore
     val workspace by store.state.collectAsState()
@@ -146,14 +164,32 @@ private fun Workspace(
         report = ReportTarget.User(it.user_id, publicHandle(it.handle) ?: it.display_name)
     }
 
+    var radarOpen by rememberSaveable { mutableStateOf(false) }
+    val radar = container.mapRadarStore
+    val tileSource = remember(tileBaseUrl) { tileBaseUrl.takeIf { it.isNotBlank() }?.let { RasterTileSource(it) } }
+    val currentRegisterBack by rememberUpdatedState(registerBack)
+    DisposableEffect(radar, radarOpen) {
+        if (!radarOpen) return@DisposableEffect onDispose {}
+        radar.enter()
+        currentRegisterBack?.invoke { radarOpen = false }
+        onDispose {
+            currentRegisterBack?.invoke(null)
+            radar.exit()
+        }
+    }
+
     LaunchedEffect(workspace.error, auth.errorMessage) {
         (workspace.error ?: auth.errorMessage)?.let { notices.showSnackbar(it) }
     }
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val permanentPane = maxWidth >= ExpandedShellMinWidth
         MainShellScreen(
             state = shell,
             onSelectCommunity = store::selectCommunity,
-            onSelectChannel = store::selectChannel,
+            onSelectChannel = {
+                radarOpen = false
+                store.selectChannel(it)
+            },
             onCreateCommunity = { store.createCommunity(it.name, it.description, it.category, it.isPublic) },
             onJoinCommunity = store::joinCommunity,
             onCopyInviteCode = copy,
@@ -165,17 +201,37 @@ private fun Workspace(
             onOpenProfile = { panel = Panel.Profile },
             onOpenSettings = { panel = Panel.Profile },
             onOpenMembers = { panel = Panel.Members },
+            isRadarActive = radarOpen,
+            onOpenRadar = { radarOpen = true },
+            drawerGesturesEnabled = !radarOpen,
         ) { menu, members ->
             val channel = shell.channels.find { it.id == shell.selectedChannelId }
-            if (channel == null) {
+            if (radarOpen) {
+                RadarRoute(
+                    store = radar,
+                    workspace = workspace,
+                    userId = auth.currentUser?.id,
+                    tileSource = tileSource,
+                    location = location,
+                    onMenu = if (permanentPane) null else menu,
+                    onClose = { radarOpen = false },
+                    onOpenChannel = { communityId, channelId ->
+                        radarOpen = false
+                        store.openChannel(communityId, channelId)
+                    },
+                    onDiscover = { panel = Panel.Discover },
+                    onReport = { report = it },
+                    notify = notify,
+                )
+            } else if (channel == null) {
                 Column {
-                    ChatTopBar("Channels", shell.selectedCommunity?.name, menu, members)
+                    ChatTopBar("Channels", shell.selectedCommunity?.name, menu, members, onRadar = { radarOpen = true })
                     OledPrimaryButton("Discover communities", { panel = Panel.Discover }, Modifier.padding(Lg))
                     TextButton(store::refreshBootstrap, Modifier.padding(horizontal = Lg)) { Text("Refresh") }
                 }
             } else key(channel.id) {
                 ChannelChat(container, channel, workspace, auth.currentUser?.id, picker, mediaBaseUrl,
-                    menu, members, copy, notify, { report = it }, { image = it })
+                    menu, members, { radarOpen = true }, copy, notify, { report = it }, { image = it })
             }
         }
         SnackbarHost(notices, Modifier.align(Alignment.BottomCenter).safeDrawingPadding().imePadding())
@@ -199,7 +255,13 @@ private fun Workspace(
     }
     report?.let { target ->
         ReportModerationSheet(target, onDismissRequest = { report = null }, onSubmit = {
-            container.chatStore.submitReport(it.target_user_id, it.channel_id, it.message_id, it.reason, it.notes)
+            if (target is ReportTarget.MapPin) {
+                // The store reports by local id; the sheet carries the server id for map_pin_id.
+                val pin = radar.state.value.pins.find { pin -> pin.serverId == target.pinId }
+                if (pin != null) radar.reportPin(pin.localId, it.reason, it.notes) else notify("Pin is no longer on the map")
+            } else {
+                container.chatStore.submitReport(it.target_user_id, it.channel_id, it.message_id, it.reason, it.notes)
+            }
             report = null
         })
     }
@@ -261,6 +323,109 @@ private fun Profile(store: ProfileStore, fallback: UserProfile?, communityId: Lo
     ) else TextButton(store::logout) { Text("Sign out") }
 }
 
+private const val MinuteMs = 60_000L
+
+/**
+ * Binds [MapRadarStore] to [RadarScreen]. Location is requested only on tap; leaving Radar
+ * cancels this composable's scope, which cancels an in-flight fix and stops the provider.
+ */
+@Composable
+private fun RadarRoute(
+    store: MapRadarStore,
+    workspace: WorkspaceStoreState,
+    userId: Long?,
+    tileSource: TileSource?,
+    location: OneShotLocation?,
+    onMenu: (() -> Unit)?,
+    onClose: () -> Unit,
+    onOpenChannel: (communityId: Long, channelId: Long) -> Unit,
+    onDiscover: () -> Unit,
+    onReport: (ReportTarget) -> Unit,
+    notify: (String) -> Unit,
+) {
+    val radar by store.state.collectAsState()
+    var nowMs by remember { mutableLongStateOf(Clock.System.now().toEpochMilliseconds()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(MinuteMs - nowMs % MinuteMs)
+            nowMs = Clock.System.now().toEpochMilliseconds()
+        }
+    }
+    LaunchedEffect(radar.error) {
+        radar.error?.let {
+            notify(it)
+            store.clearError()
+        }
+    }
+
+    val scope = rememberCoroutineScope()
+    var locating by remember { mutableStateOf(false) }
+    var fix by remember { mutableStateOf<GeoFix?>(null) }
+    var fixSeq by remember { mutableIntStateOf(0) }
+    val locate: (() -> Unit)? = location?.let { source ->
+        {
+            if (!locating) {
+                locating = true
+                scope.launch {
+                    try {
+                        when (val outcome = source.current()) {
+                            is LocationOutcome.Fix -> {
+                                fix = outcome.fix
+                                fixSeq++
+                                if (LatLng(outcome.fix.lat, outcome.fix.lng) !in JamshedpurBounds.Bounds) {
+                                    notify("You're outside the Jamshedpur Radar area")
+                                }
+                            }
+                            else -> outcome.failureMessage()?.let(notify)
+                        }
+                    } finally {
+                        locating = false
+                    }
+                }
+            }
+        }
+    }
+
+    val ui = remember(radar, workspace, userId, nowMs, locating, fix, fixSeq) {
+        radar.toRadarUiState(workspace, userId, nowMs, locating, fix, fixSeq)
+    }
+    val actions = RadarActions(
+        onClose = onClose,
+        onMenu = onMenu,
+        onSelectFilter = { store.setFilter(it?.wire) },
+        onSelectPin = store::selectPin,
+        onVote = store::vote,
+        onOpenChannel = onOpenChannel,
+        onDiscoverCommunity = {
+            store.selectPin(null)
+            onDiscover()
+        },
+        onDeletePin = store::deletePin,
+        onRetryPin = store::retryPin,
+        onReportPin = { pin ->
+            pin.serverId?.let { serverId ->
+                store.selectPin(null)
+                onReport(ReportTarget.MapPin(pin.authorId, pin.title, serverId))
+            }
+        },
+        onDropPin = { draft ->
+            store.createPin(
+                category = draft.category.wire,
+                title = draft.title,
+                description = draft.description,
+                lat = draft.lat,
+                lng = draft.lng,
+                linkedChannelId = draft.linkedChannel?.channelId ?: 0L,
+                linkedCommunityId = draft.linkedChannel?.communityId ?: 0L,
+                linkedChannelName = draft.linkedChannel?.channelName.orEmpty(),
+                endsAtMs = draft.endsAtMs,
+            )
+        },
+        onRequestLocation = locate,
+    )
+    RadarScreen(ui, actions, tileSource = tileSource)
+}
+
 @Composable
 private fun ChannelChat(
     container: JsrAppContainer,
@@ -271,6 +436,7 @@ private fun ChannelChat(
     mediaBaseUrl: String,
     menu: () -> Unit,
     members: () -> Unit,
+    openRadar: () -> Unit,
     copy: (String) -> Unit,
     notify: (String) -> Unit,
     report: (ReportTarget) -> Unit,
@@ -381,6 +547,7 @@ private fun ChannelChat(
         onAttach = ::attach,
         onTextChange = store::onComposerChange,
         onSend = ::send,
+        onRadar = openRadar,
     )
     Column(Modifier.fillMaxSize()) {
         val chatModifier = if (uploads.isEmpty()) Modifier else
