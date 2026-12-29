@@ -64,7 +64,7 @@ class MainActivity : ComponentActivity() {
                 JsrApp(
                     container = container,
                     skipIntroInitially = warm,
-                    showDevQuickLogin = BuildConfig.DEBUG,
+                    showDevQuickLogin = BuildConfig.DEBUG || BuildConfig.STAGING_AUTH,
                     mediaBaseUrl = BuildConfig.MEDIA_BASE_URL,
                     tileBaseUrl = BuildConfig.TILE_BASE_URL,
                     location = location,

@@ -14,6 +14,7 @@ val tileBaseUrl = providers.gradleProperty("jsrTileBaseUrl").getOrElse("").trim(
 val apiBaseUrlOverride = providers.gradleProperty("jsrApiBaseUrl").getOrElse("").trim()
 val wsBaseUrlOverride = providers.gradleProperty("jsrWsBaseUrl").getOrElse("").trim()
 val mediaBaseUrlOverride = providers.gradleProperty("jsrMediaBaseUrl").getOrElse("").trim()
+val stagingAuthEnabled = providers.gradleProperty("jsrStagingAuth").getOrElse("false").equals("true", ignoreCase = true)
 for ((name, v) in listOf(
     "jsrTileBaseUrl" to tileBaseUrl,
     "jsrApiBaseUrl" to apiBaseUrlOverride,
@@ -39,6 +40,7 @@ android {
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "TILE_BASE_URL", "\"$tileBaseUrl\"")
+        buildConfigField("boolean", "STAGING_AUTH", stagingAuthEnabled.toString())
     }
 
     buildFeatures {
