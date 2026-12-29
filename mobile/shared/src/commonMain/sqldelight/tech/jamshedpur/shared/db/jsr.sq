@@ -91,6 +91,16 @@ CREATE TABLE pending_upload (
     created_at_ms INTEGER NOT NULL
 );
 
+clearAll {
+    DELETE FROM pending_upload;
+    DELETE FROM read_state;
+    DELETE FROM member;
+    DELETE FROM message;
+    DELETE FROM channel;
+    DELETE FROM community;
+    DELETE FROM local_user;
+}
+
 upsertLocalUser:
 INSERT OR REPLACE INTO local_user VALUES ?;
 
