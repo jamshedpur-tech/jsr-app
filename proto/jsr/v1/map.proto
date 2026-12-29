@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+package jsr.v1;
+
+// Category numbers are stored directly in map_pins.category.
+enum MapPinCategory {
+  MAP_PIN_CATEGORY_UNSPECIFIED = 0;
+  MAP_PIN_CATEGORY_EVENT = 1;
+  MAP_PIN_CATEGORY_TRAFFIC_ADVISORY = 2;
+  MAP_PIN_CATEGORY_TOLL_INFRA = 3; // Platform moderators only. Permanent.
+  MAP_PIN_CATEGORY_UTILITY_ALERT = 4;
+}
+
+// Reason numbers are stored directly in map_pins.removal_reason (0 = live).
+enum MapPinRemovalReason {
+  MAP_PIN_REMOVAL_REASON_UNSPECIFIED = 0;
+  MAP_PIN_REMOVAL_REASON_EXPIRED = 1;
+  MAP_PIN_REMOVAL_REASON_AUTHOR = 2;
+  MAP_PIN_REMOVAL_REASON_MODERATOR = 3;
+  MAP_PIN_REMOVAL_REASON_CROWD_CLEARED = 4;
+}
+
+message MapPin {
+  int64 id = 1;
+  MapPinCategory category = 2;
+  string title = 3;
+  string description = 4;
+  double lat = 5; // WGS84, 6 decimal places (server rounds).
+  double lng = 6;
+  int64 author_id = 7;
+  string author_handle = 8;
+  string author_display_name = 9;
+  string author_avatar_key = 10;
+  uint32 author_verified_badge = 11;
+  int64 linked_channel_id = 12; // 0 = none. Always a public community's channel.
+  int64 linked_community_id = 22; // Community owning linked_channel_id; 0 = none.
+  string linked_channel_name = 23; // Display name of linked_channel_id; "" = none.
+  int64 starts_at_ms = 13; // EVENT only; 0 = unset.
+  int64 expires_at_ms = 14; // 0 = permanent.
+  bool permanent = 15;
+  uint32 confirm_count = 16;
+  uint32 clear_count = 17;
+  // -1, 0 or +1. Only viewer-specific HTTP responses set it; broadcasts send 0
+  // and clients keep their local value (same rule as reacted_by_me).
+  sint32 my_vote = 18;
+  int64 created_at_ms = 19;
+  int64 updated_at_ms = 20;
+  // Bumped on every mutation. Clients apply an upsert or removal only when
+  // version >= the stored version, which makes duplicate and out-of-order
+  // delivery harmless.
+  uint64 version = 21;
+}
+
+message MapPinRemoval {
+  int64 pin_id = 1;
+  MapPinRemovalReason reason = 2;
+  uint64 version = 3;
+}
+
+// Broadcast on jsr.map.jsr.delta as ServerFrame.map_delta. The sweeper batches
+// many removals into one frame.
+message MapPinDelta {
+  repeated MapPin upserted = 1;
+  repeated MapPinRemoval removed = 2;
+}
+
+message ListMapPinsResponse {
+  repeated MapPin pins = 1;
+  repeated MapPinRemoval removed = 2; // Empty when full_snapshot.
+  // Pass as ?since= next time. Deliberately lags server time by 30 s.
+  int64 next_since_ms = 3;
+  // since was 0 or older than the 7-day tombstone horizon: replace the local set.
+  bool full_snapshot = 4;
+  int64 server_time_ms = 5;
+}
+
+message CreateMapPinRequest {
+  string client_nonce = 1; // UUIDv4, reused across retries.
+  MapPinCategory category = 2;
+  string title = 3;
+  string description = 4;
+  double lat = 5;
+  double lng = 6;
+  int64 linked_channel_id = 7; // Optional; must belong to a public community.
+  int64 starts_at_ms = 8; // EVENT only.
+  int64 ends_at_ms = 9; // EVENT required; UTILITY_ALERT optional; others must be 0.
+}
+
+message VoteMapPinRequest {
+  int64 pin_id = 1; // Optional; must match the URL.
+  sint32 value = 2; // +1 confirm, -1 clear.
+}
+
+message VoteMapPinResponse {
+  MapPin pin = 1; // Unset when removed.
+  bool removed = 2;
+  sint32 my_vote = 3;
+}
+
+message SubscribeMapRequest {
+  string region = 1; // "" or "jsr".
+}
+
+message UnsubscribeMapRequest {
+  string region = 1;
+}

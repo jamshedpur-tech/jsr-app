@@ -26,6 +26,7 @@ func TestSubjectBuilders(t *testing.T) {
 		{"user", UserDirect(7), "jsr.user.7.direct"},
 		{"media verify", MediaVerify, "jsr.media.verify"},
 		{"notify push", NotifyPush, "jsr.notify.push"},
+		{"map delta", MapDelta, "jsr.map.jsr.delta"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -53,7 +54,7 @@ func subjectMatches(filter, subject string) bool {
 
 func TestEverySubjectIsCapturedByExactlyOneStream(t *testing.T) {
 	subjects := []string{
-		ChannelMsg(1), CommunityCtrl(2), UserDirect(3), MediaVerify, NotifyPush,
+		ChannelMsg(1), CommunityCtrl(2), UserDirect(3), MediaVerify, NotifyPush, MapDelta,
 	}
 	want := map[string]string{
 		ChannelMsg(1):    StreamEvents,
@@ -61,6 +62,7 @@ func TestEverySubjectIsCapturedByExactlyOneStream(t *testing.T) {
 		UserDirect(3):    StreamEvents,
 		MediaVerify:      StreamMedia,
 		NotifyPush:       StreamNotify,
+		MapDelta:         StreamEvents,
 	}
 	for _, subj := range subjects {
 		var owners []string
@@ -102,7 +104,7 @@ func TestStreamConfigs(t *testing.T) {
 	if ev.Retention != jetstream.LimitsPolicy || ev.MaxAge != 24*time.Hour || ev.Duplicates != 2*time.Minute {
 		t.Errorf("JSR_EVENTS retention=%v maxAge=%v dup=%v", ev.Retention, ev.MaxAge, ev.Duplicates)
 	}
-	if got := strings.Join(ev.Subjects, ","); got != "jsr.chan.*.msg,jsr.comm.*.ctrl,jsr.user.*.direct" {
+	if got := strings.Join(ev.Subjects, ","); got != "jsr.chan.*.msg,jsr.comm.*.ctrl,jsr.user.*.direct,jsr.map.*.delta" {
 		t.Errorf("JSR_EVENTS subjects = %s", got)
 	}
 
