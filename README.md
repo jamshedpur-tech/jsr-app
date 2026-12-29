@@ -29,6 +29,12 @@ Redesigned with Google Labs [`@google/stitch-sdk`](https://github.com/google-lab
 | :---: | :---: | :---: |
 | <img src="docs/screenshots/stitch/09_discover_412dp.png" width="210" alt="Discover Communities Screen" /> | <img src="docs/screenshots/stitch/10_profile_diag_412dp.png" width="210" alt="Profile Settings and Connection Diagnostics" /> | <img src="docs/screenshots/stitch/11_members_412dp.png" width="210" alt="Members Drawer with Online Presence" /> |
 
+### Jamshedpur Radar — Live City Map (`+114 KB` Pure KMP Compose Engine, Zero `.so` Bloat)
+
+| Live Jamshedpur Map (`412 dp`) | Pin Detail & Channel Link (`360 dp · 1.3×`) | Drop Pin + IME (`360 dp · 1.3×`) |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/stitch/12_radar_map_412dp.png" width="210" alt="Jamshedpur Radar Live OLED City Map" /> | <img src="docs/screenshots/stitch/13_radar_detail_360dp_13x.png" width="210" alt="Jamshedpur Radar Pin Detail Sheet" /> | <img src="docs/screenshots/stitch/14_radar_drop_360dp_13x.png" width="210" alt="Jamshedpur Radar Drop Pin Sheet Above IME" /> |
+
 ## SLO scorecard
 
 Every number below was measured and is copied directly from its QA report in `docs/qa/`.
@@ -42,11 +48,11 @@ Every number below was measured and is copied directly from its QA report in `do
 | Chaos drills (broker pause, Valkey restart, reconnect, backpressure + drain) | all pass | **4/4 PASS** | [chaos report](docs/qa/chaos-report.md) |
 | Security suite under `-race` | all pass | **7/7 attack vectors, 92/92 subtests PASS** | [security report](docs/qa/security-report.md) |
 | Encrypted backup → R2-compatible store → restore | exact parity | **5/5 tables, 28/28 rows identical by count and SHA-256** | [backup report](docs/qa/backup-restore-report.md) |
-| Android `arm64-v8a` release APK (R8 Full Mode), Stitch Classic OLED | < 10 MB | **2,656,522 bytes (2.66 MB)** | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
+| Android `arm64-v8a` release APK (R8 Full Mode), incl. **Jamshedpur Radar** | < 10 MB | **2,771,358 bytes (2.77 MB)** (`+114.8 KB` over pre-Radar `2.66 MB`) | [PR #54](https://github.com/jamshedpur-tech/jsr-app/pull/54) |
 | Android release AAB (all ABIs + `voiceFeature`) | < 10 MB | **6,505,330 bytes (6.5 MB)** | [PR #32 release verification](https://github.com/jamshedpur-tech/jsr-app/pull/32) |
 | Cold start TTID, R8 release build | < 450 ms | **346 ms** (down from 372 ms pre-redesign) | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
 | Hot resume, R8 release build | n/a | **67 ms** | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
-| Compose UI instrumentation tests (`JsrComposeUiTest`) | all pass | **11/11 PASS, 0 fatal errors** | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
+| Compose UI instrumentation tests (`JsrComposeUiTest`) | all pass | **15/15 PASS, 0 fatal errors** (11 core + 4 Radar `360 dp · 1.3×`) | [PR #54](https://github.com/jamshedpur-tech/jsr-app/pull/54) |
 | Visual overflow audit (Codex `gpt-6.3-astra`), 11 Stitch Classic OLED screens | 0 critical or major | **0 critical / 0 major** (`overall_pass: true`; compact OTP IME fixed in [PR #46](https://github.com/jamshedpur-tech/jsr-app/pull/46)) | [Stitch visual audit](docs/qa/visual-audit-stitch-classic.md) |
 
 **Measurement conditions.** The load, chaos, security and backup runs used Linux x86-64 hosts on 2026-12-29 and have not yet been repeated on the OCI ARM64 target. The load run used loopback networking with no TLS, Caddy or WAN latency. The chaos and backup drills ran on local Docker stacks without Caddy. The security suite ran its production-mode `core-api` against an in-process Resend fake behind a local TLS proxy with a private CA.

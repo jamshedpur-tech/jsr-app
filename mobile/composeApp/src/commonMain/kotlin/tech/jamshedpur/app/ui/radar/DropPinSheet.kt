@@ -71,6 +71,7 @@ import tech.jamshedpur.app.ui.theme.SurfaceSlate
 import tech.jamshedpur.app.ui.theme.TextMuted
 import tech.jamshedpur.app.ui.theme.TextPrimary
 import tech.jamshedpur.app.ui.theme.TextSecondary
+import tech.jamshedpur.app.ui.theme.Xl
 import tech.jamshedpur.app.ui.theme.TimestampMono
 import tech.jamshedpur.app.ui.theme.Xs
 
@@ -163,7 +164,7 @@ fun DropPinSheet(
                 Modifier
                     .weight(1f, fill = false)
                     .verticalScroll(rememberScrollState())
-                    .padding(start = Lg, end = Lg, bottom = Lg),
+                    .padding(start = Lg, end = Lg, bottom = Xl),
                 verticalArrangement = Arrangement.spacedBy(Lg),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -201,7 +202,7 @@ fun DropPinSheet(
                         Text(
                             "Toll and infrastructure landmarks are added by moderators.",
                             style = SupportingText,
-                            color = TextMuted,
+                            color = TextSecondary,
                         )
                     }
                 }
