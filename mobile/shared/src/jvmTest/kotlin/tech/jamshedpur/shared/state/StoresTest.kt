@@ -9,6 +9,8 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel as Pipe
 import kotlinx.coroutines.test.*
 import tech.jamshedpur.shared.db.DatabaseDriverFactory
+import tech.jamshedpur.shared.db.Member
+import tech.jamshedpur.shared.db.Pending_upload
 import tech.jamshedpur.shared.network.*
 import tech.jamshedpur.shared.sync.save
 import tech.jamshedpur.shared.ws.*
@@ -16,7 +18,7 @@ import kotlin.test.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StoresTest {
-    private class Fixture(val test: TestScope, signedIn: Boolean, offline: Boolean) : WsTransport.Connection {
+    private class Fixture(val test: TestScope, signedIn: Boolean, offline: Boolean, allowDevAuth: Boolean) : WsTransport.Connection {
         val cacheReady = CompletableDeferred<Unit>().apply { if (!offline) complete(Unit) }
         private val backing = InMemoryTokenStorage(if (signedIn) StoredTokens("access", "refresh", 0, "device") else null)
         val tokens = object : TokenStorage by backing {
@@ -25,7 +27,7 @@ class StoresTest {
                 return backing.read()
             }
         }
-        val user = UserProfile(1, "u_1", "Sam", email = "sam@example.test")
+        var user = UserProfile(1, "u_1", "Sam", email = "sam@example.test")
         val incoming = Pipe<ServerFrame>(Pipe.UNLIMITED)
         val sent = mutableListOf<ClientFrame>()
         private val dispatcher = StandardTestDispatcher(test.testScheduler)
@@ -48,6 +50,7 @@ class StoresTest {
                         respond(user.copy(handle = change.handle!!, display_name = change.display_name!!).encode())
                     }
                     "/v1/bootstrap" -> if (offline) respond("", HttpStatusCode.ServiceUnavailable)
+                        else if (user.id != 1L) respond(BootstrapResponse(user).encode())
                         else respond(BootstrapResponse(user,
                             listOf(Community(2, "city", "City"), Community(3, "park", "Park")),
                             listOf(Channel(7, 2, "general", slowmode_sec = 2), Channel(8, 2, "local"),
@@ -72,11 +75,11 @@ class StoresTest {
             }
         }
         val app = JsrAppContainer(DatabaseDriverFactory(), tokens, dispatcher = dispatcher,
-            engine = engine, transport = WsTransport { this }, timeSource = test.testScheduler.timeSource)
+            allowDevAuth = allowDevAuth, engine = engine, transport = WsTransport { this }, timeSource = test.testScheduler.timeSource)
 
         override suspend fun send(frame: ClientFrame) {
             sent += frame
-            if (frame.auth != null) incoming.send(ServerFrame(auth_ok = AuthOk(1)))
+            if (frame.auth != null) incoming.send(ServerFrame(auth_ok = AuthOk(user.id)))
         }
         override suspend fun receive() = incoming.receive()
         override suspend fun close() = Unit
@@ -88,13 +91,18 @@ class StoresTest {
         }
     }
 
-    private fun stores(signedIn: Boolean = true, offline: Boolean = false, block: suspend Fixture.() -> Unit) =
+    private fun stores(
+        signedIn: Boolean = true,
+        offline: Boolean = false,
+        allowDevAuth: Boolean = false,
+        block: suspend Fixture.() -> Unit,
+    ) =
         runTest {
-            val fixture = Fixture(this, signedIn, offline)
+            val fixture = Fixture(this, signedIn, offline, allowDevAuth)
             try { fixture.block() } finally { fixture.dispose() }
         }
 
-    @Test fun otpOnboardingLogoutAndNewSession() = stores(signedIn = false) {
+    @Test fun otpOnboardingLogoutAndNewSession() = stores(signedIn = false, allowDevAuth = true) {
         val auth = app.authStore
         auth.state.test {
             assertTrue(awaitItem().isLoading)
@@ -124,6 +132,60 @@ class StoresTest {
             test.runCurrent()
             assertTrue(expectMostRecentItem().isAuthenticated)
             assertEquals(WsConnectionState.LIVE, app.ws.state.value)
+        }
+    }
+
+    @Test fun devQuickSignInIsDisabledByDefault() = stores(signedIn = false) {
+        app.authStore.devQuickSignIn(user.email, user.display_name)
+        test.runCurrent()
+        assertFalse(app.authStore.state.value.isAuthenticated)
+        assertEquals("Development sign-in is disabled", app.authStore.state.value.errorMessage)
+        assertNull(tokens.read())
+    }
+
+    @Test fun logoutClearsCacheBeforeAnotherAccountSignsIn() = stores(signedIn = false) {
+        val auth = app.authStore
+        val first = user
+        suspend fun assertFirstAccountGone() = app.localStore.transaction {
+            assertNull(selectLocalUser(first.id).executeAsOneOrNull())
+            assertTrue(selectCommunities().executeAsList().isEmpty())
+            assertTrue(selectChannels(2).executeAsList().isEmpty())
+            assertTrue(observeMessages(7, 50, 0).executeAsList().isEmpty())
+            assertTrue(selectMembers(2).executeAsList().isEmpty())
+            assertNull(selectReadState(7).executeAsOneOrNull())
+            assertTrue(selectPendingUploads().executeAsList().isEmpty())
+        }
+
+        auth.state.test {
+            auth.verifyOtp(first.email, "123456")
+            test.runCurrent()
+            assertEquals(first, expectMostRecentItem().currentUser)
+            app.localStore.transaction {
+                assertNotNull(selectLocalUser(first.id).executeAsOneOrNull())
+                assertNotNull(selectCommunity(2).executeAsOneOrNull())
+                assertNotNull(selectChannel(7).executeAsOneOrNull())
+                assertTrue(observeMessages(7, 50, 0).executeAsList().isNotEmpty())
+                upsertReadState(7, 70, 0)
+                upsertMember(Member(2, first.id, first.handle, first.display_name, null, 0, 1, 0))
+                upsertPendingUpload(Pending_upload("upload", 7, "file:///private", "image/webp", null, "QUEUED", 1))
+            }
+
+            auth.logout()
+            test.runCurrent()
+            assertEquals(AuthStoreState(), expectMostRecentItem())
+            assertFirstAccountGone()
+
+            user = UserProfile(4, "lee", "Lee", email = "lee@example.test")
+            auth.verifyOtp(user.email, "123456")
+            test.runCurrent()
+            val login = expectMostRecentItem()
+            assertNull(login.errorMessage)
+            assertTrue(login.isAuthenticated)
+            assertEquals(user, login.currentUser)
+            assertNotNull(tokens.read())
+            assertTrue(app.workspaceStore.state.value.communities.isEmpty())
+            assertTrue(app.chatStore.state.value.messages.isEmpty())
+            assertFirstAccountGone()
         }
     }
 

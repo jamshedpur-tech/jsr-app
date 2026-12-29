@@ -30,6 +30,7 @@ class AuthStore internal constructor(
     private val repository: () -> JsrRepository,
     private val reset: suspend () -> Unit,
     private val afterBootstrap: suspend () -> Unit,
+    private val allowDevAuth: Boolean = false,
 ) {
     private val mutable = MutableStateFlow(AuthStoreState(isLoading = true))
     val state = mutable.asStateFlow()
@@ -114,7 +115,10 @@ class AuthStore internal constructor(
         repository().verifyOtp(email.trim(), code.trim(), deviceId)
     }
 
-    fun signInWithGoogle(idToken: String) = login { repository().authGoogle(idToken, deviceId) }
+    fun signInWithGoogle(idToken: String) = login {
+        check(allowDevAuth || !idToken.startsWith("dev:")) { "Development sign-in is disabled" }
+        repository().authGoogle(idToken, deviceId)
+    }
 
     fun devQuickSignIn(email: String, displayName: String) =
         signInWithGoogle("dev:${email.trim()}:${displayName.trim()}")

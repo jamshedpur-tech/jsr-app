@@ -11,7 +11,7 @@ import tech.jamshedpur.shared.sync.SyncStorage
 import tech.jamshedpur.shared.ws.*
 import kotlin.uuid.Uuid
 
-/** Use a matching driver and token store per account. Injected HTTP engines remain caller-owned. */
+/** Logout clears the account cache before the next session. Injected HTTP engines remain caller-owned. */
 class JsrAppContainer(
     driverFactory: DatabaseDriverFactory,
     val tokenStorage: TokenStorage,
@@ -22,6 +22,7 @@ class JsrAppContainer(
     engine: HttpClientEngine? = null,
     private val transport: WsTransport? = null,
     private val timeSource: TimeSource = TimeSource.Monotonic,
+    allowDevAuth: Boolean = false,
 ) : AutoCloseable {
     private val lifetime = SupervisorJob()
     private val scope = CoroutineScope(lifetime + dispatcher)
@@ -46,7 +47,7 @@ class JsrAppContainer(
     }
 
     val authStore: AuthStore = AuthStore(scope, tokenStorage, storage, deviceId,
-        repository = { repository }, reset = { resetSession() },
+        allowDevAuth = allowDevAuth, repository = { repository }, reset = { resetSession() },
         afterBootstrap = { if (!foreground.value) ws.onAppBackgrounded() })
     private val active = MutableStateFlow(Session())
     val repository get() = active.value.repository
@@ -59,8 +60,11 @@ class JsrAppContainer(
 
     init {
         lifetime.invokeOnCompletion {
-            api.close()
-            driver.close()
+            try {
+                api.close()
+            } finally {
+                driver.close()
+            }
         }
         scope.launch {
             foreground.collect { visible ->
@@ -78,6 +82,9 @@ class JsrAppContainer(
         try {
             previous.repository.logout()
         } finally {
+            withContext(NonCancellable) {
+                localStore.transaction { clearAll() }
+            }
             if (lifetime.isActive) active.value = Session()
         }
     }
