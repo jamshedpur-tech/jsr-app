@@ -190,7 +190,7 @@ WHERE ch.id = ANY($2::bigint[]) AND (m.role_bits & $3) = $3`, userID, chans, per
 		return nil, ErrForbidden
 	}
 
-	live, err := pageMessages(ctx, tx, p, chans, after, limits.Messages+1)
+	live, err := pageMessages(ctx, tx, userID, p, chans, after, limits.Messages+1)
 	if err != nil {
 		return nil, err
 	}
@@ -209,20 +209,22 @@ type messageKey struct{ channel, message int64 }
 // page size, so the pager can detect has_more) and feeds them to p in
 // cursor order. Rows the pager drops are not retained. It returns the kept
 // live messages for reaction hydration.
-func pageMessages(ctx context.Context, tx pgx.Tx, p *pager, chans, after []int64, limit int) (map[messageKey]*jsrv1.Message, error) {
-	rows, err := tx.Query(ctx, `SELECT m.id, m.channel_id, m.author_id,
-	COALESCE(u.handle, ''), COALESCE(u.display_name, ''), COALESCE(u.avatar_key, ''), COALESCE(u.verified_badge, 0),
-	m.client_nonce::text, m.body, COALESCE(m.reply_to_id, 0), m.attachments, m.mentions, m.edited_at,
-	m.deleted_at IS NOT NULL
+func pageMessages(ctx context.Context, tx pgx.Tx, userID int64, p *pager, chans, after []int64, limit int) (map[messageKey]*jsrv1.Message, error) {
+	rows, err := tx.Query(ctx, `SELECT page.*
 FROM unnest($1::bigint[], $2::bigint[]) WITH ORDINALITY AS cur(channel_id, last_seen_id, ord)
 CROSS JOIN LATERAL (
-	SELECT * FROM messages x
-	WHERE x.channel_id = cur.channel_id AND x.id > cur.last_seen_id
-	ORDER BY x.id
+	SELECT m.id, m.channel_id, m.author_id,
+		COALESCE(u.handle, ''), COALESCE(u.display_name, ''), COALESCE(u.avatar_key, ''), COALESCE(u.verified_badge, 0),
+		m.client_nonce::text, m.body, COALESCE(m.reply_to_id, 0), m.attachments, m.mentions, m.edited_at,
+		m.deleted_at IS NOT NULL
+	FROM messages m
+	LEFT JOIN users u ON u.id = m.author_id
+	WHERE m.channel_id = cur.channel_id AND m.id > cur.last_seen_id
+	  AND (m.author_id = $4 OR NOT COALESCE(u.is_shadowbanned, FALSE))
+	ORDER BY m.id
 	LIMIT $3
-) m
-LEFT JOIN users u ON u.id = m.author_id
-ORDER BY cur.ord, m.id`, chans, after, limit)
+) page
+ORDER BY cur.ord, page.id`, chans, after, limit, userID)
 	if err != nil {
 		return nil, fmt.Errorf("messages after: %w", err)
 	}
@@ -278,6 +280,8 @@ func addReactions(ctx context.Context, tx pgx.Tx, userID int64, live map[message
 FROM message_reactions r
 JOIN unnest($1::bigint[], $2::bigint[]) AS k(channel_id, message_id)
   ON r.channel_id = k.channel_id AND r.message_id = k.message_id
+LEFT JOIN users u ON u.id = r.user_id
+WHERE r.user_id = $3 OR NOT COALESCE(u.is_shadowbanned, FALSE)
 GROUP BY r.channel_id, r.message_id, r.emoji
 ORDER BY r.channel_id, r.message_id, min(r.created_at), r.emoji`, chans, msgs, userID)
 	if err != nil {
