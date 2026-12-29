@@ -326,7 +326,7 @@ class JsrComposeUiTest {
         compose.onNodeWithText("Invite code").performTextInput(" STEEL42 ")
         confirm.assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(JoinCommunityRequest(invite_code = "STEEL42"), requests.last()) }
-        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.onNodeWithText("Invite code").assertDoesNotExist()
     }
 
     @Test
