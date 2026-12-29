@@ -7,6 +7,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,11 +18,36 @@ import (
 	pb "github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/natsub"
 	"github.com/nats-io/nats.go"
+	"google.golang.org/protobuf/proto"
 )
 
 type topic struct {
 	members     map[*conn]struct{}
 	unsubscribe func() error
+}
+
+// JetStream deduplicates storage, but core NATS still delivers publish retries.
+// NATS serializes callbacks per subscription, so each ring has a single owner.
+type recentMessages struct {
+	ids  [256]int64
+	next int
+}
+
+func (r *recentMessages) duplicate(data []byte) bool {
+	var frame pb.ServerFrame
+	if proto.Unmarshal(data, &frame) != nil {
+		return false
+	}
+	id := frame.GetMessageCreated().GetMessage().GetId()
+	if id == 0 {
+		return false
+	}
+	if slices.Contains(r.ids[:], id) {
+		return true
+	}
+	r.ids[r.next] = id
+	r.next = (r.next + 1) % len(r.ids)
+	return false
 }
 
 type typingKey struct{ user, channel int64 }
@@ -69,7 +95,14 @@ func (h *Hub) join(c *conn, subject string) error {
 	t := h.topics[subject]
 	if t == nil {
 		t = &topic{members: make(map[*conn]struct{})}
+		var recent *recentMessages
+		if strings.HasSuffix(subject, ".msg") {
+			recent = new(recentMessages)
+		}
 		stop, err := h.subscribe(subject, func(m *nats.Msg) {
+			if recent != nil && recent.duplicate(m.Data) {
+				return
+			}
 			h.mu.RLock()
 			defer h.mu.RUnlock()
 			for member := range t.members {

@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -50,4 +51,23 @@ func (m mailboxLimit) Allow(ctx context.Context, key string) (httpx.Decision, er
 	cmd := m.client.B().Eval().Script(mailboxScript).Numkeys(1).Key("rl:otp-day:" + key).Arg(strconv.Itoa(dailyOTPRequests)).Build()
 	ms, err := m.client.Do(ctx, cmd).AsInt64()
 	return httpx.Decision{Allowed: ms == 0, RetryAfter: time.Duration(ms) * time.Millisecond}, err
+}
+
+// Keep enforcing either window when the other limiter is unavailable.
+func (h *Handler) checkMailboxLimits(ctx context.Context, key string) httpx.Decision {
+	decision, err := h.OTPRate.Allow(ctx, key)
+	if err != nil {
+		slog.WarnContext(ctx, "OTP rate limiter unavailable", "window", "minute", "fail_open", true, "error", err)
+	} else if !decision.Allowed {
+		return decision
+	}
+	daily, err := h.mailboxLimiter()
+	if err == nil {
+		decision, err = daily.Allow(ctx, key)
+	}
+	if err != nil {
+		slog.WarnContext(ctx, "OTP rate limiter unavailable", "window", "day", "fail_open", true, "error", err)
+		return httpx.Decision{Allowed: true}
+	}
+	return decision
 }

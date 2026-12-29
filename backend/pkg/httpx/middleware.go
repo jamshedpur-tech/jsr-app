@@ -645,7 +645,12 @@ func RateLimit(l RateLimiter, opts RateLimitOptions) Middleware {
 			}
 			d, err := l.Allow(r.Context(), key)
 			if err != nil {
-				log.LogAttrs(r.Context(), slog.LevelError, "rate limiter error",
+				level := slog.LevelError
+				if opts.FailOpen {
+					level = slog.LevelWarn
+				}
+				log.LogAttrs(r.Context(), level, "rate limiter error",
+					slog.Bool("fail_open", opts.FailOpen),
 					slog.String("request_id", RequestIDFrom(r.Context())),
 					slog.String("error", err.Error()),
 				)

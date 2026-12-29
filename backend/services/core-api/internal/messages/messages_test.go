@@ -1116,3 +1116,17 @@ func TestAttachmentJSONUsesProtoFieldNames(t *testing.T) {
 		t.Fatal("empty attachments should be SQL NULL")
 	}
 }
+
+func TestSlowmodeFailOpen(t *testing.T) {
+	primary := &failingSlowmode{}
+	sm := FallbackSlowmode{Primary: primary, FailOpen: true}
+	for range 2 {
+		release, retry, err := sm.Acquire(t.Context(), 1, 2, time.Minute)
+		if err != nil || retry != 0 || release == nil || release(t.Context()) != nil {
+			t.Fatal("expected admission with a safe release during outage")
+		}
+	}
+	if primary.calls != 2 {
+		t.Fatal("must retry Valkey on every acquisition")
+	}
+}

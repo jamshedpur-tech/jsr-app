@@ -19,7 +19,6 @@ trap 'exit 130' INT TERM
 # Keep Go's workspace checksums local to this run.
 export GOWORK="$CHAOS_DIR/go.work"
 sed "s|\./|$PWD/backend/|g" backend/go.work > "$GOWORK"
-sed 's/max_file_store: 1GB/max_file_store: 2GB/' infra/nats.conf > "$CHAOS_DIR/nats.conf"
 (
     cd backend
     CGO_ENABLED=0 go build -o "$CHAOS_DIR/" ./services/{core-api,gateway-ws}/cmd/...

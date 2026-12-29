@@ -314,3 +314,48 @@ func TestTypingThrottleAcrossDevices(t *testing.T) {
 		}
 	})
 }
+
+func TestBrokerRetryFanout(t *testing.T) {
+	h, _ := fixture(t)
+	handlers := make(map[string]nats.MsgHandler)
+	h.subscribe = func(name string, fn nats.MsgHandler) (func() error, error) {
+		handlers[name] = fn
+		return func() error { return nil }, nil
+	}
+	a, b := h.newConn(nil), h.newConn(nil)
+	first, second := natsub.ChannelMsg(1), natsub.ChannelMsg(2)
+	for _, c := range []*conn{a, b} {
+		for _, subject := range []string{first, second} {
+			if err := h.join(c, subject); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	created := func(id int64) *nats.Msg {
+		return &nats.Msg{Data: encode(&pb.ServerFrame{Payload: &pb.ServerFrame_MessageCreated{MessageCreated: &pb.MessageCreated{Message: &pb.Message{Id: id}}}})}
+	}
+	typing := &nats.Msg{Data: encode(&pb.ServerFrame{Payload: &pb.ServerFrame_Typing{Typing: &pb.TypingBroadcast{ChannelId: 1}}})}
+	for _, m := range []*nats.Msg{created(1), created(2), created(1), typing, typing} {
+		handlers[first](m)
+	}
+	handlers[second](created(1))
+	for _, c := range []*conn{a, b} {
+		if len(c.send) != 5 {
+			t.Fatalf("received %d frames, want 5", len(c.send))
+		}
+		for _, want := range []*nats.Msg{created(1), created(2), typing, typing, created(1)} {
+			if !slices.Equal(<-c.send, want.Data) {
+				t.Fatal("unexpected fanout order")
+			}
+		}
+	}
+	var r recentMessages
+	for id := int64(1); id <= 257; id++ {
+		if r.duplicate(created(id).Data) {
+			t.Fatalf("dropped new ID %d", id)
+		}
+	}
+	if !r.duplicate(created(2).Data) || r.duplicate(created(1).Data) {
+		t.Fatal("wrong eviction boundary")
+	}
+}

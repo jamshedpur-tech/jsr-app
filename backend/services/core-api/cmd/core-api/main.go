@@ -131,7 +131,8 @@ func run() error {
 		IDs:   ids,
 		Slowmode: &messages.FallbackSlowmode{
 			Primary:  messages.NewValkeySlowmode(vk),
-			Fallback: messages.NewMemorySlowmode(time.Now),
+			FailOpen: true,
+			Logger:   logger,
 		},
 		OutboxWake: relay.WakeCh(),
 		Logger:     logger,
@@ -149,8 +150,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	key := httpx.RateLimitOptions{Key: func(r *http.Request) string { return clientIP(r, c.AppEnv) }}
-	otpOnly := httpx.RateLimitOptions{Key: func(r *http.Request) string {
+	key := httpx.RateLimitOptions{FailOpen: true, Logger: logger, Key: func(r *http.Request) string { return clientIP(r, c.AppEnv) }}
+	otpOnly := httpx.RateLimitOptions{FailOpen: true, Logger: logger, Key: func(r *http.Request) string {
 		if _, pattern := mux.Handler(r); pattern == "POST /v1/auth/otp/request" {
 			return key.Key(r)
 		}

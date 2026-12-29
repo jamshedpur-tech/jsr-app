@@ -101,3 +101,24 @@ func TestMailboxValkey(t *testing.T) {
 		}
 	}
 }
+
+type unavailableLimiter struct{}
+
+func (unavailableLimiter) Allow(context.Context, string) (httpx.Decision, error) {
+	return httpx.Decision{}, context.DeadlineExceeded
+}
+
+func TestMailboxFailOpen(t *testing.T) {
+	h := Handler{OTPRate: unavailableLimiter{}, dailyRate: unavailableLimiter{}}
+	if !h.checkMailboxLimits(t.Context(), "key").Allowed {
+		t.Fatal("unavailable limiters blocked OTP")
+	}
+	daily, err := httpx.NewMemoryRateLimiter(httpx.Limit{Burst: 1, Interval: time.Hour}, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.dailyRate = daily
+	if !h.checkMailboxLimits(t.Context(), "key").Allowed || h.checkMailboxLimits(t.Context(), "key").Allowed {
+		t.Fatal("daily limit should resume even if minute limiter is down")
+	}
+}
