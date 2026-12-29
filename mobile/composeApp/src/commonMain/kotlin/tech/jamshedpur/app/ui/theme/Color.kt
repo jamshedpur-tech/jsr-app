@@ -22,6 +22,28 @@ val DangerCoral = Color(0xFFF87171)
 val SuccessEmerald = Color(0xFF34D399)
 val WarningGold = Color(0xFFFBBF24)
 
+/** Low-chroma dark avatar fills. Light initials stay readable on every tint. */
+val AvatarTints: List<Color> = listOf(
+    Color(0xFF262D3D), // slate
+    Color(0xFF23332C), // muted sage
+    Color(0xFF2A283E), // dusty indigo
+    Color(0xFF332B24), // warm charcoal
+    Color(0xFF243138), // steel teal
+    Color(0xFF33262E), // muted plum
+    Color(0xFF2B3026), // olive charcoal
+    Color(0xFF292E38), // graphite
+)
+
+/** Stable on every platform because it does not rely on platform `hashCode` implementations. */
+fun avatarTintFor(key: String): Color {
+    var hash = 0
+    for (char in key) hash = 31 * hash + char.code
+    return AvatarTints[(hash and Int.MAX_VALUE) % AvatarTints.size]
+}
+
+/** Matches the `user_id % 8` rule for callers that hold a snowflake id. */
+fun avatarTintFor(id: Long): Color = AvatarTints[id.mod(AvatarTints.size)]
+
 /** App-specific roles that supplement MaterialTheme.colorScheme. */
 @Immutable
 data class JsrColors(
