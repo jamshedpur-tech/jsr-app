@@ -14,7 +14,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.network.ktor3.KtorNetworkFetcherFactory
@@ -179,8 +182,8 @@ private fun Workspace(
     }
 
     when (panel) {
-        Panel.Discover -> FullScreenPanel(close) { Discover(container.discoverStore, shell) }
-        Panel.Profile -> FullScreenPanel(close) {
+        Panel.Discover -> FullScreenPanel("Discover", close) { Discover(container.discoverStore, shell) }
+        Panel.Profile -> FullScreenPanel("Settings", close) {
             Profile(container.profileStore, auth.currentUser, shell.selectedCommunityId)
         }
         Panel.Members -> MemberDrawerSheet(
@@ -208,12 +211,20 @@ private fun Workspace(
 }
 
 @Composable
-private fun FullScreenPanel(close: () -> Unit, content: @Composable () -> Unit) {
+fun FullScreenPanel(title: String, close: () -> Unit, content: @Composable () -> Unit) {
     Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        // The close button overlays the screen's own title row, which reserves space for it.
-        Box(Modifier.fillMaxSize().background(CanvasBlack).safeDrawingPadding()) {
-            Column(Modifier.fillMaxSize()) { content() }
-            OledIconButton(JsrIcons.Close, "Close", close, Modifier.align(Alignment.TopEnd), tint = TextSecondary)
+        Column(Modifier.fillMaxSize().background(CanvasBlack).safeDrawingPadding()) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = MinTouchTarget).padding(start = Lg),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    title, Modifier.weight(1f).semantics { heading() },
+                    style = ScreenTitle, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                OledIconButton(JsrIcons.Close, "Close", close, tint = TextSecondary)
+            }
+            content()
         }
     }
 }
@@ -223,8 +234,7 @@ private fun Discover(store: DiscoverStore, shell: ShellUiState) {
     val state by store.state.collectAsState()
     LaunchedEffect(store) { store.search("") } // The screen owns search and category filtering.
     if (state.isLoading || state.joiningIds.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-    // Leaves room for the panel's close button, which overlays the top-right corner.
-    ConnectionStatusBanner(state.error, Modifier.padding(end = MinTouchTarget))
+    ConnectionStatusBanner(state.error)
     DiscoverCommunitiesScreen(
         communities = state.results,
         joinedIds = shell.communities.map { it.id }.toSet(),
@@ -240,12 +250,12 @@ private fun Profile(store: ProfileStore, fallback: UserProfile?, communityId: Lo
     val state by store.state.collectAsState()
     val profile = state.user ?: fallback
     if (state.isSaving) LinearProgressIndicator(Modifier.fillMaxWidth())
-    ConnectionStatusBanner(state.error ?: state.savedNotice, Modifier.padding(end = MinTouchTarget))
+    ConnectionStatusBanner(state.error ?: state.savedNotice)
     if (profile != null) ProfileSettingsScreen(
         profile = profile,
         diagnostics = state.diagnostics(),
         notificationsMuted = communityId in state.mutedCommunityIds,
-        onSave = { store.updateProfile(it.display_name ?: profile.display_name, it.handle ?: profile.handle, it.avatar_key) },
+        onSave = { store.updateProfile(it.display_name, it.handle, it.avatar_key) },
         onMuteChange = { communityId?.let(store::toggleMuteCommunity) },
         onSignOut = store::logout,
     ) else TextButton(store::logout) { Text("Sign out") }

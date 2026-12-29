@@ -27,12 +27,12 @@ class ProfileStore internal constructor(
         view.copy(user = session.currentUser, connectionState = status, latencyMs = ms)
     }.stateIn(scope, SharingStarted.Eagerly, ProfileStoreState())
 
-    fun updateProfile(displayName: String, handle: String, avatarKey: String? = null) {
+    fun updateProfile(displayName: String?, handle: String?, avatarKey: String? = null) {
         val previous = edits.getAndUpdate { it.copy(isSaving = true, error = null, savedNotice = null) }
         if (previous.isSaving) return
         scope.launch {
             attempt({ error -> edits.update { it.copy(isSaving = false, error = error) } }) {
-                auth.setUser(repo.updateProfile(UpdateProfileRequest(handle.trim(), displayName.trim(), avatarKey)))
+                auth.setUser(repo.updateProfile(UpdateProfileRequest(handle?.trim(), displayName?.trim(), avatarKey)))
                 edits.update { it.copy(isSaving = false, savedNotice = "Profile saved") }
             }
         }

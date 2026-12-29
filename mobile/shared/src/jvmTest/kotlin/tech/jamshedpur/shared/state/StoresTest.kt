@@ -28,6 +28,7 @@ class StoresTest {
             }
         }
         var user = UserProfile(1, "u_1", "Sam", email = "sam@example.test")
+        var lastProfileUpdate: UpdateProfileRequest? = null
         val incoming = Pipe<ServerFrame>(Pipe.UNLIMITED)
         val sent = mutableListOf<ClientFrame>()
         private val dispatcher = StandardTestDispatcher(test.testScheduler)
@@ -47,7 +48,11 @@ class StoresTest {
                     "/v1/auth/logout" -> respond("")
                     "/v1/me" -> {
                         val change = UpdateProfileRequest.ADAPTER.decode(req.body.toByteArray())
-                        respond(user.copy(handle = change.handle!!, display_name = change.display_name!!).encode())
+                        lastProfileUpdate = change
+                        respond(user.copy(
+                            handle = change.handle ?: user.handle,
+                            display_name = change.display_name ?: user.display_name,
+                        ).encode())
                     }
                     "/v1/bootstrap" -> if (offline) respond("", HttpStatusCode.ServiceUnavailable)
                         else if (user.id != 1L) respond(BootstrapResponse(user).encode())
@@ -280,6 +285,14 @@ class StoresTest {
             assertTrue(joined.joiningIds.isEmpty())
             assertEquals(3L, app.workspaceStore.state.value.selectedCommunityId)
         }
+    }
+
+    @Test fun nameOnlySaveOmitsGeneratedHandle() = stores {
+        test.runCurrent()
+        app.profileStore.updateProfile("Sam Roy", handle = null)
+        test.runCurrent()
+        assertEquals(UpdateProfileRequest(display_name = "Sam Roy"), lastProfileUpdate)
+        assertEquals("u_1", app.authStore.state.value.currentUser?.handle)
     }
 
     @Test fun profileSharesUserAndFollowsSocketLifecycle() = stores {

@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -36,8 +35,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -59,7 +56,6 @@ import tech.jamshedpur.app.ui.theme.MinTouchTarget
 import tech.jamshedpur.app.ui.theme.OledAvatar
 import tech.jamshedpur.app.ui.theme.OledPrimaryButton
 import tech.jamshedpur.app.ui.theme.OledSecondaryButton
-import tech.jamshedpur.app.ui.theme.ScreenTitle
 import tech.jamshedpur.app.ui.theme.Sm
 import tech.jamshedpur.app.ui.theme.SubtitleText
 import tech.jamshedpur.app.ui.theme.SupportingText
@@ -100,17 +96,6 @@ fun DiscoverCommunitiesScreen(
         modifier.fillMaxSize().background(CanvasBlack).imePadding(),
         contentPadding = PaddingValues(bottom = Lg),
     ) {
-        item("header", "header") {
-            // End padding keeps the title clear of a host-provided close button on the same line.
-            Text(
-                "Discover",
-                Modifier.fillMaxWidth().heightIn(min = MinTouchTarget)
-                    .padding(start = Lg, end = MinTouchTarget + Sm)
-                    .wrapContentHeight(Alignment.CenterVertically)
-                    .semantics { heading() },
-                style = ScreenTitle, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
-        }
         item("search", "search") {
             JsrTextField(
                 value = search,

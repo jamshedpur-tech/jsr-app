@@ -47,6 +47,12 @@ import tech.jamshedpur.app.ui.theme.JsrTheme
 class JsrComposeUiTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun assertBelowClose(label: String) {
+        val close = compose.onNodeWithContentDescription("Close").assertIsDisplayed().fetchSemanticsNode()
+        val control = compose.onNodeWithText(label).fetchSemanticsNode()
+        assertTrue(control.boundsInRoot.top >= close.boundsInRoot.bottom)
+    }
+
     private fun render(content: @Composable () -> Unit) {
         compose.setContent { JsrTheme { content() } }
     }
@@ -290,7 +296,9 @@ class JsrComposeUiTest {
         val hidden = Community(id = 9, name = "Private Makers", is_public = false)
         val requests = mutableListOf<JoinCommunityRequest>()
         render {
-            DiscoverCommunitiesScreen(listOf(joined, hidden, visible), setOf(joined.id), onJoin = { requests += it })
+            FullScreenPanel("Discover", close = {}) {
+                DiscoverCommunitiesScreen(listOf(joined, hidden, visible), setOf(joined.id), onJoin = { requests += it })
+            }
         }
         compose.onNodeWithText("Discover").assertIsDisplayed()
         compose.onNodeWithText("Private Makers").assertDoesNotExist()
@@ -301,6 +309,7 @@ class JsrComposeUiTest {
         compose.onAllNodesWithText("Join").assertCountEquals(1)
         val results = compose.onNode(hasScrollToIndexAction())
         results.performScrollToNode(hasText("Join"))
+        assertBelowClose("Join")
         compose.onNodeWithText("Join").assertIsEnabled().performClick()
         compose.runOnIdle { assertEquals(listOf(JoinCommunityRequest(community_id = visible.id)), requests) }
 
@@ -371,14 +380,16 @@ class JsrComposeUiTest {
         var muted by mutableStateOf(false)
         var signedOut = false
         render {
-            ProfileSettingsScreen(
-                profile = UserProfile(
-                    id = 7, display_name = "Asha", handle = "u_7", email = "asha@example.org", verified_badge = 1,
-                ),
-                diagnostics = ConnectionDiagnostics(ConnectionState.LIVE, 24, "Synced"),
-                notificationsMuted = muted, onSave = { saved = it }, onMuteChange = { muted = it },
-                onSignOut = { signedOut = true },
-            )
+            FullScreenPanel("Settings", close = {}) {
+                ProfileSettingsScreen(
+                    profile = UserProfile(
+                        id = 7, display_name = "Asha", handle = "u_7", email = "asha@example.org", verified_badge = 1,
+                    ),
+                    diagnostics = ConnectionDiagnostics(ConnectionState.LIVE, 24, "Synced"),
+                    notificationsMuted = muted, onSave = { saved = it }, onMuteChange = { muted = it },
+                    onSignOut = { signedOut = true },
+                )
+            }
         }
         compose.onNodeWithText("Settings").assertIsDisplayed()
         // The generated u_<id> handle is hidden; the identity line falls back to the email.
@@ -389,6 +400,7 @@ class JsrComposeUiTest {
         val save = compose.onNodeWithText("Save")
         save.assertDoesNotExist()
         compose.onNodeWithText("Edit name & handle").performClick()
+        compose.onNodeWithText("u_7", substring = true).assertDoesNotExist()
         save.assertIsNotEnabled()
         compose.onNodeWithText("Display name").performTextReplacement(" Asha Roy ")
         save.assertIsEnabled().performScrollTo().performClick()
@@ -396,7 +408,9 @@ class JsrComposeUiTest {
         save.assertDoesNotExist()
 
         val mute = compose.onNodeWithText("Mute notifications")
-        mute.performScrollTo().assertIsOff().performClick()
+        mute.performScrollTo().assertIsOff()
+        assertBelowClose("Mute notifications")
+        mute.performClick()
         compose.runOnIdle { assertTrue(muted) }
         mute.assertIsOn()
 

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -47,6 +46,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import jsr.v1.UpdateProfileRequest
 import jsr.v1.UserProfile
+import tech.jamshedpur.app.ui.members.isGeneratedHandle
 import tech.jamshedpur.app.ui.members.publicHandle
 import tech.jamshedpur.app.ui.members.verifiedSummary
 import tech.jamshedpur.app.ui.shell.initialsOf
@@ -60,12 +60,10 @@ import tech.jamshedpur.app.ui.theme.JsrTextField
 import tech.jamshedpur.app.ui.theme.Lg
 import tech.jamshedpur.app.ui.theme.Md
 import tech.jamshedpur.app.ui.theme.MessageBody
-import tech.jamshedpur.app.ui.theme.MinTouchTarget
 import tech.jamshedpur.app.ui.theme.MoltenAmber
 import tech.jamshedpur.app.ui.theme.OledAvatar
 import tech.jamshedpur.app.ui.theme.OledPrimaryButton
 import tech.jamshedpur.app.ui.theme.OledSecondaryButton
-import tech.jamshedpur.app.ui.theme.ScreenTitle
 import tech.jamshedpur.app.ui.theme.Sm
 import tech.jamshedpur.app.ui.theme.SupportingText
 import tech.jamshedpur.app.ui.theme.SurfaceSlate
@@ -116,15 +114,6 @@ fun ProfileSettingsScreen(
     Column(
         modifier.fillMaxSize().background(CanvasBlack).imePadding().verticalScroll(rememberScrollState()),
     ) {
-        // End padding keeps the title clear of a host-provided close button on the same line.
-        Text(
-            "Settings",
-            Modifier.fillMaxWidth().heightIn(min = MinTouchTarget)
-                .padding(start = Lg, end = MinTouchTarget + Sm)
-                .wrapContentHeight(Alignment.CenterVertically)
-                .semantics { heading() },
-            style = ScreenTitle, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
         IdentityHeader(profile)
         SectionDivider()
 
@@ -263,11 +252,13 @@ private fun ProfileEditor(
     onCancel: () -> Unit,
 ) {
     var name by rememberSaveable(profile.id, profile.display_name) { mutableStateOf(profile.display_name) }
-    var handle by rememberSaveable(profile.id, profile.handle) { mutableStateOf(profile.handle) }
+    val initialHandle = profile.handle.takeUnless(::isGeneratedHandle).orEmpty()
+    var handle by rememberSaveable(profile.id, profile.handle) { mutableStateOf(initialHandle) }
     val trimmedName = name.trim()
     val nameValid = trimmedName.length in 1..NameLimit
-    val handleValid = validHandle.matches(handle)
-    val changed = trimmedName != profile.display_name || handle != profile.handle
+    val newHandle = handle.takeIf { it != initialHandle }
+    val handleValid = newHandle == null || (validHandle.matches(newHandle) && !isGeneratedHandle(newHandle))
+    val changed = trimmedName != profile.display_name || newHandle != null
 
     Column(
         Modifier.fillMaxWidth().padding(start = Lg, end = Lg, top = Xs, bottom = Lg),
@@ -299,7 +290,7 @@ private fun ProfileEditor(
                 onClick = {
                     onSave(UpdateProfileRequest(
                         display_name = trimmedName.takeIf { it != profile.display_name },
-                        handle = handle.takeIf { it != profile.handle },
+                        handle = newHandle,
                     ))
                 },
                 modifier = Modifier.weight(1f),
