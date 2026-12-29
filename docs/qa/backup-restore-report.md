@@ -1,8 +1,8 @@
 # T5.4 full-stack and restore drill
 
-Both runners exited successfully. Integration took 25.872 seconds and backup through restore took 18.478 seconds. All 28 rows across the five tables matched by count and SHA-256.
+Both runners exited successfully. Integration took 35.071 seconds and backup through restore took 22.658 seconds. All 28 rows across the five tables matched by count and SHA-256.
 
-Ran on 2026-12-29 UTC, Linux amd64, from base `9a77be8` with the T5.4 tests.
+Ran on 2026-12-29 UTC, Linux amd64, from base `155bec9` with the T5.4 tests.
 Docker Engine 29.8.2, Compose 5.6.0, Go 1.27.1, age 1.2.1, Zstd 1.5.7 and AWS CLI 2.23.6 were installed on the VM.
 
 ## Reproduction
@@ -15,7 +15,7 @@ time backend/tests/integration/run.sh
 time tests/backup/run_backup_restore_drill.sh
 ```
 
-**JetStream configuration finding.** The first startup with the stock dev configuration failed to keep core-api running. The three stream reservations in `backend/pkg/natsub/streams.go` total 1,344 MiB, exceeding the 1 GB file limit in `infra/nats.conf`. Both runners use a test-only Compose override that starts JetStream with its default disk limit on the disposable volume. These results do not validate the stock storage limit.
+**JetStream configuration.** Both runners used the stock `infra/nats.conf` through the base and dev Compose files. Both NATS startup logs confirmed that the server loaded `/etc/nats/nats.conf` and reported `Max Storage: 2.00 GB`. The three streams reserve 1,344 MiB in total, within the new `max_file_store: 2GB` limit. The stock `max_memory_store: 96MB` remained in effect.
 
 ## Integration coverage
 
@@ -36,11 +36,11 @@ The following blocks show runner stdout and Bash timings. Docker progress on std
 ### Integration suite
 
 ~~~text
-sha256:ae771e3a90cf3638e29a89081f5b909b7491d202d3a3fd504dab60c2cc262ca8
-sha256:dd0ae7351f402e7f727f8d1409f541263e47191aa4e60516fc7727c72fca07a1
-sha256:fe0ccbf1963c3a22ec7fe2b5a6f5d74f1e88328da64d6b81a96537f4d4078b76
-sha256:55bd8a2bc58412951e2e02f311b2f6ccb5ac6cf4f176e8ee0718ea9b3667a41e
-sha256:73ae17a7ed20ab0c6cf31f0aaddefb071c5c66060ff145b4e65579f58f291dc1
+sha256:13b168dd8d0a77fcdf293040096f9e6b4d57ce071a2b8b4f1fc389530221b004
+sha256:438b2b91e4a2f41244cb8e5196cc36e68b51ed0b0e133dbeb3e47e4232e109bf
+sha256:54cb58d2abeb4617b5ff5edd15ea2d1d8846d25f29f1375e88e6f35fc5a029ad
+sha256:42cdc08fc4dc9cd601fef2b147efa8159cf7e8e02e20af28bd10e29084501d9a
+sha256:57501dea1c35728dabb97bec06cf8b6cb1edfdb41d60f9a97492a1ce9b0dba5a
 Added `dev` successfully.
 Bucket created successfully `dev/jsr-media`.
 Bucket created successfully `dev/jsr-backups`.
@@ -51,20 +51,20 @@ Bucket created successfully `dev/jsr-backups`.
     e2e_test.go:245: idempotent retry, outbox, binary MessageCreated and online suppression passed
     e2e_test.go:265: exclusive sync and one coalesced offline push for two mentions passed
     e2e_test.go:335: presign, conditional WebP PUT, replay rejection and magic-byte acceptance/rejection passed
---- PASS: TestFullStack (5.45s)
+--- PASS: TestFullStack (5.41s)
 PASS
-ok  	github.com/jamshedpur-tech/jsr-app/backend/tests/integration	6.485s
+ok  	github.com/jamshedpur-tech/jsr-app/backend/tests/integration	6.433s
 
-real	0m25.872s
-user	0m5.093s
-sys	0m1.433s
+real	0m35.071s
+user	0m6.125s
+sys	0m2.908s
 ~~~
 
 ### Encrypted backup and restore
 
 ~~~text
-sha256:d78448bdc90a84e85e8c89fad0d55cfaa79ebecd67cf2cc225f2a7eedcaa21be
-sha256:fdcb801f8fee00857d886cd2cfbf8b6a29bb78e071642b21ccb9055ccecacfe0
+sha256:605defc96316b31e86d4bc07018691579c2cca44368f8304a0d324912fa66686
+sha256:bd55516c2aaa099fda67c975356081004150b68a2d7e5fb6fa30914893ed943f
 Added `dev` successfully.
 Bucket created successfully `dev/jsr-media`.
 Bucket created successfully `dev/jsr-backups`.
@@ -73,12 +73,12 @@ INSERT 0 1
 INSERT 0 2
 UPDATE 1
 Before backup
-users|2|748c04d8cfa79e1f410adfcf22e618fab67c38c97b88a2217d6b110a9d7115c3
-communities|3|7ed9368f43b26fcd50260173ba7d0bd1ea10161989ded9dead12b739fd7dafea
+users|2|7d95d95d88056b6f8ce4f462295f3db74c4ad119872315029cb3758fe625f8f3
+communities|3|fb99ceddd68fbed6b798f0fec460a1bc545cbff4fce72f3fe7e8911d123ec5fe
 channels|14|837eaec516d21b60f2956e269f30266016a87164e2cc20c7abaeeebdaa008fad
-messages|5|d397fe1224e1c747dbb2eebe90d9d2ee830653b7eacbff524ad0063e6110283a
-memberships|4|c608ac070c94d3831fd574a2eb25b16ba80c6d735c895e43c0f7820d5fed09fc
-Verified s3://jsr-backups/daily/2026-12-29.dump.zst.age (1a9adb9cbc63d702b45b4eda20337fdde050075b075f116abb06a41fc603fa69  -)
+messages|5|c889e7ca24aa19dd9fe47099f6f802f1456285834e8d6d785987ac6a490a9ee8
+memberships|4|f192651bb2405f9539dc56507081198c28c54521c2f32f3999ba7bc5e7de9598
+Verified s3://jsr-backups/daily/2026-12-29.dump.zst.age (0d937a447ad2a90638b755de48be51cfcf4510db24c38a972c477ef28c5d7ed1  -)
 Dropping isolated jsr database
 ANALYZE
  current_database | pg_database_size
@@ -88,14 +88,14 @@ ANALYZE
 
 Verified restore into jsr
 After restore
-users|2|748c04d8cfa79e1f410adfcf22e618fab67c38c97b88a2217d6b110a9d7115c3
-communities|3|7ed9368f43b26fcd50260173ba7d0bd1ea10161989ded9dead12b739fd7dafea
+users|2|7d95d95d88056b6f8ce4f462295f3db74c4ad119872315029cb3758fe625f8f3
+communities|3|fb99ceddd68fbed6b798f0fec460a1bc545cbff4fce72f3fe7e8911d123ec5fe
 channels|14|837eaec516d21b60f2956e269f30266016a87164e2cc20c7abaeeebdaa008fad
-messages|5|d397fe1224e1c747dbb2eebe90d9d2ee830653b7eacbff524ad0063e6110283a
-memberships|4|c608ac070c94d3831fd574a2eb25b16ba80c6d735c895e43c0f7820d5fed09fc
+messages|5|c889e7ca24aa19dd9fe47099f6f802f1456285834e8d6d785987ac6a490a9ee8
+memberships|4|f192651bb2405f9539dc56507081198c28c54521c2f32f3999ba7bc5e7de9598
 PASS: 5/5 tables identical (row counts and SHA-256)
 
-real	0m18.478s
-user	0m3.113s
-sys	0m0.898s
+real	0m22.658s
+user	0m3.316s
+sys	0m1.611s
 ~~~

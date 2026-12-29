@@ -9,7 +9,7 @@ export APP_ENV=dev IMAGE_PREFIX="$COMPOSE_PROJECT_NAME" IMAGE_TAG=local
 export MINIO_PUBLIC_ENDPOINT=http://127.0.0.1:9000
 export COMPOSE_DISABLE_ENV_FILE=1
 compose() {
-    docker compose -f "$root/infra/docker-compose.yml" -f "$root/infra/docker-compose.dev.yml" -f "$root/backend/tests/integration/compose.test.yml" "$@"
+    docker compose -f "$root/infra/docker-compose.yml" -f "$root/infra/docker-compose.dev.yml" "$@"
 }
 cleanup() {
     rm -rf -- "$scratch"

@@ -1,5 +1,0 @@
-services:
-  # The three service streams reserve 1,344 MiB, above infra/nats.conf's
-  # 1 GB cap. Use JetStream's disk-based default on the disposable volume.
-  nats:
-    command: ["-js", "-sd", "/data", "-m", "8222"]
