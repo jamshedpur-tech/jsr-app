@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -157,6 +158,7 @@ private fun Workspace(
     var report by remember { mutableStateOf<ReportTarget?>(null) }
     var member by remember { mutableStateOf<CommunityMember?>(null) }
     var image by remember { mutableStateOf<MediaAttachmentUi?>(null) }
+    val chatListStates = remember { mutableMapOf<Long, LazyListState>() }
     val close = { panel = null }
     val reportMember: (CommunityMember) -> Unit = {
         member = null
@@ -230,7 +232,8 @@ private fun Workspace(
                     TextButton(store::refreshBootstrap, Modifier.padding(horizontal = Lg)) { Text("Refresh") }
                 }
             } else key(channel.id) {
-                ChannelChat(container, channel, workspace, auth.currentUser?.id, picker, mediaBaseUrl,
+                val listState = remember(channel.id) { chatListStates.getOrPut(channel.id) { LazyListState() } }
+                ChannelChat(container, channel, workspace, auth.currentUser?.id, picker, mediaBaseUrl, listState,
                     menu, members, { radarOpen = true }, copy, notify, { report = it }, { image = it })
             }
         }
@@ -434,6 +437,7 @@ private fun ChannelChat(
     userId: Long?,
     picker: ImagePicker?,
     mediaBaseUrl: String,
+    list: LazyListState,
     menu: () -> Unit,
     members: () -> Unit,
     openRadar: () -> Unit,
@@ -451,7 +455,6 @@ private fun ChannelChat(
     }
     val authors = remember(workspace.members) { workspace.members.associateBy { it.user_id } }
     val ui = chat.toChatUiState(channel, authors, userId, timeline)
-    val list = rememberLazyListState()
     LaunchedEffect(list) {
         snapshotFlow {
             val layout = list.layoutInfo

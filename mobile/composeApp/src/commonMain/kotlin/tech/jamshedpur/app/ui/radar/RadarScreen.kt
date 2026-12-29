@@ -154,10 +154,10 @@ fun RadarScreen(
     val camera = rememberMapCameraState()
     val scope = rememberCoroutineScope()
     var placing by rememberSaveable { mutableStateOf(false) }
-    var awaitingFixForPin by rememberSaveable { mutableStateOf(false) }
+    var awaitingFixForPin by remember { mutableStateOf(false) }
     var draftLat by rememberSaveable { mutableStateOf<Double?>(null) }
     var draftLng by rememberSaveable { mutableStateOf<Double?>(null) }
-    var handledFix by rememberSaveable { mutableIntStateOf(0) }
+    var handledFix by remember { mutableIntStateOf(0) }
 
     val selectedId = state.selectedPin?.localId
     val markers = remember(state.pins, selectedId) { state.pins.map { it.toMapMarker(it.localId == selectedId) } }
@@ -167,8 +167,15 @@ fun RadarScreen(
 
     fun openDraft(lat: Double, lng: Double) {
         placing = false
+        awaitingFixForPin = false
         draftLat = lat
         draftLng = lng
+    }
+
+    LaunchedEffect(state.isLocating, state.locationSeq) {
+        if (!state.isLocating && state.locationSeq <= handledFix) {
+            awaitingFixForPin = false
+        }
     }
 
     LaunchedEffect(state.locationSeq) {
