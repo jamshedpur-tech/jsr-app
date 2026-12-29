@@ -22,6 +22,7 @@ import (
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/auth"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/communities"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/config"
+	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/mappins"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/messages"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/outbox"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/reports"
@@ -146,6 +147,31 @@ func run() error {
 	}
 	msg.RegisterRoutes(mux, require, userIDFromCtx)
 
+	// Map pins: per-user Valkey buckets, applied inside the handlers after
+	// authentication. Burst 2 / 10m allows at most 2 pins in any 10 minutes.
+	pinRate, err := httpx.NewValkeyRateLimiter(vk, "rl:map-pin:", httpx.Limit{Burst: 2, Interval: 10 * time.Minute})
+	if err != nil {
+		return err
+	}
+	voteRate, err := httpx.NewValkeyRateLimiter(vk, "rl:map-vote:", httpx.Limit{Burst: 30, Interval: 2 * time.Second})
+	if err != nil {
+		return err
+	}
+	pinStore := mappins.NewPGStore(pool)
+	pins, err := mappins.New(mappins.Config{
+		Store:      pinStore,
+		IDs:        ids,
+		CreateRate: pinRate,
+		VoteRate:   voteRate,
+		OutboxWake: relay.WakeCh(),
+		Logger:     logger,
+	})
+	if err != nil {
+		return err
+	}
+	pins.RegisterRoutes(mux, require, userIDFromCtx)
+	sweeper := mappins.NewSweeper(pinStore, ids, relay.WakeCh(), logger)
+
 	u := users.Handler{DB: pool}
 	mux.Handle("PATCH /v1/me", require(http.HandlerFunc(u.Update)))
 	mux.Handle("PATCH /v1/users/me", require(http.HandlerFunc(u.Update)))
@@ -169,7 +195,8 @@ func run() error {
 		httpx.Logger(nil), httpx.Recover(nil), httpx.CORS(nil),
 		httpx.RateLimit(rate, key), httpx.RateLimit(otpIP, otpOnly))
 	srv := http.Server{Addr: ":" + c.Port, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
-	// Join the relay before closing NATS and Postgres, including on listen failure.
+	// Join the relay and the map sweeper before closing NATS and Postgres,
+	// including on listen failure.
 	relayDone := make(chan struct{})
 	go func() {
 		defer close(relayDone)
@@ -178,6 +205,17 @@ func run() error {
 	defer func() {
 		stop()
 		<-relayDone
+	}()
+	// Deferred after the relay so it runs first (LIFO): the sweeper is joined,
+	// then the relay, then NATS and the Postgres pool close.
+	sweepDone := make(chan struct{})
+	go func() {
+		defer close(sweepDone)
+		sweeper.Run(ctx)
+	}()
+	defer func() {
+		stop()
+		<-sweepDone
 	}()
 
 	done := make(chan error, 1)
