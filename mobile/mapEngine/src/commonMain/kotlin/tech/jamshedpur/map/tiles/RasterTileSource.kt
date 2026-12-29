@@ -59,7 +59,7 @@ class RasterTileSource(
     private val imageLoaderProvider: (PlatformContext) -> ImageLoader = TileImageLoaderFactory::shared,
 ) : TileSource {
     init {
-        require(baseUrl.isNotBlank()) { "baseUrl must not be blank" }
+        require(baseUrl.isNotBlank() || "{baseUrl}" !in urlTemplate) { "baseUrl must not be blank" }
         require(minZoom in 0..maxZoom) { "require 0 <= minZoom <= maxZoom" }
         require(tileSizePx > 0) { "tileSizePx must be positive" }
         require(maxDecodedTiles > 0) { "maxDecodedTiles must be positive" }
