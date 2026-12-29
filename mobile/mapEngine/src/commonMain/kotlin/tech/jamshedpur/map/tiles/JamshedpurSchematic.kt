@@ -1,0 +1,246 @@
+package tech.jamshedpur.map.tiles
+
+// GENERATED from infra/tiles/data/jamshedpur_schematic.json. Do not edit by hand; edit the JSON
+// and run infra/tiles/gen_schematic_kotlin.py so the Compose backdrop and the dev tiles stay identical.
+//
+// Geometry © OpenStreetMap contributors (ODbL 1.0), simplified (Douglas-Peucker, ~30-40 m)
+// and stored as Google encoded polylines (precision 1e5, lat/lng order).
+
+/** Simplified Jamshedpur basemap drawn by [FallbackMapBackdrop]. */
+internal object JamshedpurSchematic {
+    enum class Kind { RIVER, LAKE, TRUNK, PRIMARY, SECONDARY, TERTIARY, RAIL }
+
+    class Layer(val id: String, val kind: Kind, val name: String, val polylines: List<String>)
+
+    class Place(val name: String, val lat: Double, val lng: Double)
+
+    /** Back-to-front draw order is decided by the backdrop, not by this list. */
+    val layers: List<Layer> = listOf(
+        Layer(
+            id = "subarnarekha",
+            kind = Kind.RIVER,
+            name = "Subarnarekha River",
+            polylines = listOf(
+                """u}zjCqyalOl`Aey@ve@aStPkYdA{L{Kif@|Ee}@_Ast@jPmP`Zsu@}BwZ`A_KrVe_A|Fen@bU_f@nAqIaHss@lBkP~e@rA|EqE~F{UzLwJv_AgQzp@iCvUlEhS|LjItP`a@zYjKQjLuWjGy`@kF_d@sd@uf@{FcWzJiYxNmEhLyJvVcyAh|@yw@xP_k@xP_z@}Huf@t\ooA}Fqd@uVkS{KePCsJlZqm@xt@er@bGij@nTcaA}Amq@|Doc@pb@{w@zMscAxPgQvUa@r`@pd@`QhIlXtCtJiBjLmPdA_z@lB{PjKiXpRgMxR_Cha@hIh}@re@`TfD|t@kKzLiKjLcSrEggBmAkYeb@q|@}EsV^sVvX}Llq@cAxQmb@|r@qdAfSeV|KwE`w@fDzRtDvk@b_@jYbLhd@{Cr}@{^b[qCrc@_Llr@}FnLaQlDoaAfIyZ""",
+            ),
+        ),
+        Layer(
+            id = "kharkai",
+            kind = Kind.RIVER,
+            name = "Kharkai River",
+            polylines = listOf(
+                """_fqiCm~alOoVo|A}q@{a@o}@{I""",
+                """sb|iCexklOfXbAzJ{D^gQgEgTgQuQcLuS{FyYn@wQ}EuPlAqVqBss@sT}SkJcAmEsG|@sHjNaNt[cu@hMcjAkHiK_m@uAkIuHOkShLiYfh@{_@l@}J_DyLsPkWoUcFwfAgCy|@{KgUrHkIrGkIre@gVl[yO`H}DhJ?xJvSpVOxYmEjKwSjDiQQ}m@gJyPoT{IqVeYiYkLyCag@bHgTwB{KaN""",
+            ),
+        ),
+        Layer(
+            id = "jubilee_lake",
+            kind = Kind.LAKE,
+            name = "Jubilee Lake (Jayanti Sarovar)",
+            polylines = listOf(
+                """}qfjC}`bmO{@P_@Ge@c@sF}Ii@sAkA_Am@QCmDJi@Qc@HeCf@kAxCoEn@a@`AOv@RTTfAjG~@zBdCbEHxAW`Hc@vD]j@e@V""",
+            ),
+        ),
+        Layer(
+            id = "dimna_lake",
+            kind = Kind.LAKE,
+            name = "Dimna Lake",
+            polylines = listOf(
+                """owpjCwenmOvDmBuDeEyAfAHgFgEp@}@_JyAmBoDg@}DpEQmBuBCi@{A|@oEwDkAb@_CkFc@rFy@hBoBeCmH|Ea@`B}G_A{ExAqBsPeKmB}Kl@i@t@hBzAbJbSfKv@yFf@hHzCy@`DzCc@lCnDq@n@jJ|EhGtD^fEhDPcEaDoMf@aJrBn@vEbPbDv@vE}I\kKkF{AWaBfEoP}@{CbC[b@qBmAaHlBWqH_FfE}IgEuCq@kHbBcBfE?q@yFfEuC?}IxFtCcBtC?fE|IyFyF|IyF?jHnKcBtCbBfEq@fExFfEeB`DhEWGxDfBXwA|C}Fn@eBxOvAxA|FWu@lJfAhAhDmBzA~FwDxBIdUkBdA}CpJ}Dfe@kIxPAjJwD`H[`E_F`@BzFoE`UaE|F}C~\_FfHmAiF_FEFiD}K_KrBwHuCgFvA_IwCuBPgDnB}Aw@kD~EsTmDe@hBa@EuCuFLL{DqE_AxDiEsFp@BsCjBoA{Es@wDgDbKwBMoBdDuB?eDdDjCMpJ|CrFrA]rBwGlEyB""",
+            ),
+        ),
+        Layer(
+            id = "nh18",
+            kind = Kind.TRUNK,
+            name = "NH-18",
+            polylines = listOf(
+                """oaviCwlfnOiLvZwg@br@ygBzjAi^~x@}HbKgr@ra@cRnF}l@rIo^fUii@jv@sjE|uFmHjWMljAoA`PwrAfgF""",
+                """ajkjComimO~hAcqErAezA|GoV`wFuoHr_@uTry@}Mfu@cc@`JgLn]ax@zhB}kAbi@kt@zI}V""",
+                """klnjCcrcmO{MzIcQL{MmBuu@rDaGvBsQzRjO}Q`IoD`x@kD`LhBxPMdMyI""",
+                """{o}jCozhlO_Am_@lCw`@nJ{i@zFkLxLwIbdAw]~tAi`A`[ao@tPyMzDsGpOapAbQkcAdKqhBbHi]jAed@vOebAjG_kAtGaZtR_X""",
+                """mqrjCghbmOcOnUsFxW}Enm@_@tZgPjfAyA`d@{G`[wJnfBmQleAiPvqAkVzUq[~n@cyA~bAm_A~ZcL~H{HzQwHpd@gCd]|@tb@""",
+                """mlnjCoscmObF{Nvq@{`Al]{mA""",
+                """cskjCoshmOm_@tpAwp@r~@oE`N""",
+            ),
+        ),
+        Layer(
+            id = "marine_drive",
+            kind = Kind.TRUNK,
+            name = "Marine Drive (NH-118)",
+            polylines = listOf(
+                """osjjCcf|lOkH~WXpEpBvBhu@iDlSzA~IdGx\dm@`NzMpRjGx]tD|Mk@rHqE""",
+                """yjdjCmxxlO}GpDcNn@e`@_EoQiGmMgMa]qm@eI{FcTaBeXbCq\ZyBqCSsDfH{X""",
+                """ysjjCah|lOvH{l@`EyMjN{OdZeTfJcL|I}PbC_S""",
+                """a~gjCo|`mO{AfCo@|LmJ|QuRvSeTzNiLnNmDzLsHjl@""",
+                """}~gjCi~`mO`GyRlLum@`O}L""",
+                """kyfjC}ncmOoMuKXePwAeErAgI""",
+                """obhjCuiemOoFaAo[jKsv@mJ{SfAsG|CoIlq@_CbDia@S{P}FqLhA""",
+                """okcjC{dvlO_Ra^oCk[iF{V""",
+                """iidjCwxxlOrGn\tAvU~Qz]""",
+                """sahjCsiemOnYzI""",
+                """kggjCs}dmOsYwJ""",
+                """ufgjC{|dmOqAhHvAjF[nOtMtL@y@""",
+                """uxfjC_ncmOiO`MgSx`A""",
+                """wknjC_scmOrL_AxP|Fr`@XbCuCrIuq@pGgDnTgA`u@fJ~\oKbFjA""",
+            ),
+        ),
+        Layer(
+            id = "trunk_other",
+            kind = Kind.TRUNK,
+            name = "NH-43",
+            polylines = listOf(
+                """_`kjCcrelOgd@cRaUmB{R|BmCxAyBlG_DbA}XaAwV{OaV_Xuj@eSmyAkOgJrAcRyCkVrCaEoQkGeG{K}CqWt@{`@v`@{Lt]{YrPyz@hLe|@mO""",
+            ),
+        ),
+        Layer(
+            id = "tata_kandra",
+            kind = Kind.PRIMARY,
+            name = "Tata-Kandra Road (SH-5)",
+            polylines = listOf(
+                """gnljCihflOfEkFcPia@iGq\rO_k@niAot@tUev@bi@kZ~Xuk@b]mi@d\}}@d_@qx@dt@ajAnKee@~ImoA|BiEjKoDlBgDOk~@nBee@""",
+                """emajCey}lOiAvRPn~@cC|DcKtDsBzD}IboAwLvg@cs@|gAw`@v{@yXpw@c^`k@yYbm@gHtF}XzKeGnGkTht@}cAjn@uFjIkLr`@WfI`G`XrW~m@""",
+            ),
+        ),
+        Layer(
+            id = "primary_other",
+            kind = Kind.PRIMARY,
+            name = "Outer Circle Road (SH-6)",
+            polylines = listOf(
+                """mv_jCkj`mOzUsd@jFf@aG`@eThc@""",
+                """ex~iCwnamOrMqXbN_MzC}FIeD_DjKyFvD""",
+                """onajC_z_mOpKYp^oMbJS""",
+                """gw_jCsh`mOcJEe^jMwJ|@""",
+                """{u}iCmccmOn@}E~KcNro@jLjUtJdQRt\rLzi@zLnOgDdl@hDnd@iIpYoQp\qJ`YdBnMcEzQzA|KcDfYiB~]tLh@|CrRnLjT~GzKt@zh@zm@f^vNt}@nj@zThb@zy@tI~JqC""",
+                """omajC{v_mO~FdWwCrO""",
+                """kkajC}n~lOpCkMgFaRIsHKdB""",
+            ),
+        ),
+        Layer(
+            id = "secondary",
+            kind = Kind.SECONDARY,
+            name = "Arterials (Bistupur-Sakchi-Golmuri-Telco-Adityapur)",
+            polylines = listOf(
+                """qi~iCihbmO|G}L}KeI""",
+                """u{_jCeadmO~l@t^""",
+                """o_fjC}w`mO@iH_HgPk@gNlTmg@nQgC""",
+                """cp|jCumbnOpA_Cdi@mPda@}u@xVqM`h@kNpKkKzJL""",
+                """_uriC_xolO~FeNrGkDdp@]n`@jJz_@oAbZ}HlMJ~GiFnXwH~OqLzMlH|_@xHlE~Fj]`S|j@fBlHmKl`@sNzQcM`c@qI~]ye@pT_@""",
+                """_|eiCw}|mO}q@ec@uDyMmHaHuDkSlPa`@pb@cI|KuVfQoUbDiLhj@gbAfG{f@""",
+                """enpjCgicmOeK{D{AuQbByLaSul@RqzA`FqZ{JoTu@o]gCkLt@iK{JqYoMyQkDsNxC_b@wSsn@@qSaNc`BoKwTtDcMkEkl@wBs}BuMuf@rD{n@cO__@`IkM|CgUmCgk@kl@wyBar@ew@s]mR}LkP""",
+                """gpajCih|lOvh@nA[rM`EPLhUzF~@HhOhErH""",
+                """c~ujCafrlOkFd@uO}JyJmBcdAtEkIeBujA~s@}JlWiClXmNfSqEnQzD`T?n^""",
+                """kbhjCqiemOeEta@dBfHkAfJgRlNg[g@}f@iHoj@f@""",
+                """miziCe~bmOhC_Ce@cC{Qq]uMqi@_U{c@sCgb@hBiBHwXbIo\rk@u{@ve@ywArI}@vOzCfCnCffAxHpN|DdL|PvUfMsA~`@vBjGs@`^sCbMkPtHkBrNgH~FaEdYiNd\{AdQcFvN}NpRaMj^oOv`A""",
+                """qy~jCmc~mObZnQdP`Vp_@dXhk@MzE`BzJ`JtD`KhCn]eChIvVzOhD`McAhCdFrIpI`AbO`M`LlAlSdRj]cDdLnChOlMfPjGpSzg@jIlC""",
+                """yhdjC{ydmO`Z_J""",
+                """kmcjCedemOaZrI""",
+                """m|_jCibdmOjDcd@cTjAgR}RcZDwp@nR""",
+                """{|bjC{d~lOcIz[gKrFoAzJgIhHqBlGgJvDeH|NM|H_GvJ""",
+                """sidjCczxlOnEsCEeKmOsVgKvCsAsJ~@kL""",
+                """gvcjCys|lOaLpP}JnEkGfNOtH{FlJ""",
+                """wmfjC_d_mOgVll@ek@de@ge@ph@qb@~A""",
+                """g`ejCk~ylO|JeDrN`TvAzLgFnF""",
+                """yyujCkehlOaHbLAnVbEvViDzHaB|XgDdHq@tXmB|FhAhe@aHdZ""",
+                """cdfjC}x_mOeEhQkExE}Mj^""",
+                """glcjCsdemOvs@_SzVFnQlRbD?""",
+                """gmajC}m~lOw\|DcHy@""",
+                """{sbjCgj~lOfHt@n]kE""",
+            ),
+        ),
+        Layer(
+            id = "tertiary",
+            kind = Kind.TERTIARY,
+            name = "Collector roads",
+            polylines = listOf(
+                """{hajCsp~lOrD`E|CJzMqIfDs`@{Dv`@uN|HsBOqCiF""",
+                """e~xiCmyqlOdJ{JbRo^WeTeK}g@~Och@""",
+                """}c`jCq|hmOqT}@eHbBmElByCfHoIjH""",
+                """w_jjCc`llOhIpH_@bLps@bq@xLySzRlIve@oAjFkDjD{PdRnB|i@_ZhFe@xKxKjZgA~TsRf]cCdIjAbm@ig@rSeJbMcAdSmMlElAPbMz^v\`CF|ErIfPp@~T{E""",
+                """soajC_y_mOo{AO""",
+                """icdjCuvbmO|CrYe@b`A|oA\""",
+                """ubhjC}||lOsH{w@`BsR""",
+                """ihhjCaj_mOtCsDlUyHrg@Q""",
+                """odfjCiy_mOgg@FwU|HyCrD""",
+                """k~ejCa|qlOi\_XwIiTwIad@cGcAy`@e^wEeJwIad@wAaUmXuTcEiL}\pc@y\hLoaBy`@kC}LsVaC""",
+                """an~iCqpkmOeC{JcEqDYuV}IiFyN_CsKpIiHgEoHa@iNfE{Lo@gGnPyMhA}J{AeExBoDjOmHzG""",
+                """wcejC}gbmOdBvAOmg@""",
+                """}}cjCgkamOua@{XBrl@""",
+                """}pjjCay|lOsc@}FiRyJyKcB{^tNg`@~_@uHdQi_@vi@oH~k@gE|NcSn^cPhNeMrCa`@hXoHcD_q@kG""",
+                """oy_jCyh`mOuGdTbDrAfIgQ\nB_AfM}CpCiDjU""",
+                """}dijCujmlOpHnA`XlSlD[dD_E""",
+                """enhjCi|llOTbn@hJqB?qa@""",
+                """s|gjC{sllOkEL{\eT""",
+                """}`ejCoz_mOGqiA""",
+                """epciCk{ilOeOoFq@gIuH_PdBkM{NuUyFs@yJtCqFQ_GdFaGEeMbEih@jd@sS~Do]gDmS`I{OgBiYpEcLbWaJw@}GnB{TEsVlPo^gB_GcFwL_BuCyPsHaC}AqOaGiJAmo@iH{Fkd@qOaLeHgPkQk@y[|EyXiAqG{QlJsPcHiHgL_GmCiBuNpCqIq@{VeTaZcD{IgKwH{LsCwJcIeG{JeGcVaOgLCoIsEaOoHsHhHwOaOaScGwQiBsVtA}Q_Du^oIuQnCiIRaNkLaEaF}H{Q`@yQgDKgSkE}Ox@}XqIeJ{I_DkUHuSyIwUAyQwFoWsNvAmO_FgHyCvAsBqAzKmQk@eB""",
+                """}hriCokplOtDoQvOoS`Io\cCaApB_Q}BqYtLgClTdGxa@n@RxGjPjKbBpDdIzAfH}B|OJnCfC|Gt@jXtY|Kl@~DfO""",
+                """aapiCyvalOiMaZ^}WlDiLfTmVzDwK`V}M|DeT""",
+                """}ltiCuwimOrWxDrT{[xRsPbIsMvD{JtBaR}F{]jPm_@fBeb@rDoXgByc@fVeL|Ma]rWmExGcHdZgt@tJka@dRug@nt@oeArNk_@pLyN~Xmn@jWoWlRqi@fEiX""",
+                """{stjCatxlObDuu@hIob@""",
+                """yfujC{lulOwNxgA""",
+                """oi~iC}djmOkD|Fg]y@]fO{ShP""",
+                """si~iCmejmOBu^kC{H""",
+                """m`ejCkv`mOR~[iPQ""",
+                """saejCidemO@nTxDadApDoMfO{N""",
+                """wtziCgm~lOxCvChNfB~GmLqTqSvCgUGoM_Is`@xGuo@""",
+                """gjcjCcnkmOsM~KgGjMiBxMl@tfAoC|LyI~G""",
+                """yicjCqmkmO_RpQoEhQb@jiAwAnJ""",
+                """{ddjCsrgmOxNbFbUcF}S~FgPmF""",
+                """ycdjC{cjmOud@iQKfnArBnUoWjUiBhE""",
+                """}oziCs`bmOk[x_@mId@iTaFaL~@yh@eMsWxW""",
+                """cx_jCcjfmOoAD`EuFlBg_@sIyJ{Fs]""",
+                """_c`jCo|hmOvFj]xEzH""",
+                """oyajCahhmOxI_FpFmJrKkCvUl@""",
+                """mh`jC{i`mOzJcOv@hGoCxLuDzCoE}BgA~@pBpI""",
+                """ci`jC}h`mO_VrJeRqAoT_L|TvKbRlAjUwJ""",
+                """masjC{fpmO{PlMmDRuA|CgJ{KqCuLyDcB_HgLqKpB_NkQqEkMsBu@sPr@sCmBwKq@{FfF}GeCwQvKaEcBqF|@eFlEyJn@cDcDqCGaEqGwJsB}LqNeC|FsE~@mDiEkX}I}LmKeD_[eJgMkMfH_KDiJy@oJmE_Ht@uJ}DyBhDuFI}BlE""",
+                """qqbjCg~zmOpDzBhF~^vUdYlFxUsD~SwCpDj@|E_Q`V}CdJtAhHk@`E|LzF`CtMuFjOApHwM~R_Fzf@hRnZtJj_@lI`DbLWzOrHjGbGfAhIvCrCjSZGnKdEnDUrZaJdV""",
+                """{gwjC}cfnOdIi@vL`G|YjElQCf]}Dr\{NdS_Rz]mSjUuVnVqKrK}SU_J~B}D""",
+                """ychiCgm_nO_S{Ak]eNuIP_E}LcMyR}A_JsIcD_LtJqOaS""",
+                """kayiCsgnmOhfA{gD{AwLaDgFxNui@bDkGbXyUbLgk@tNgSzFaTzOeWdGmPlVqLtAoM|G{J|EsUvHmn@rGiIdC_OnNj@n[`H`GiK~WkRjPyJ|Dd@bCqIbZ_I~^sh@`f@qG~E`@pFpE}BdD""",
+                """guziCqtllO}Bc@rSiApCvHtG}DxH{@|o@rKfKgDxLtC|EpItV~F`o@qIb[aApGfB~EdMbSpT`KDv`@zJtY}H""",
+                """gjcjCugvlOpNcWzJqc@rIsnAzC{FtJaDrBeDU__AdByb@}@mC""",
+                """mmajCgt}lO]|lAeBxDoKrDiCpEcIrkAgM~j@qs@jhAm`@h{@u[l|@o[tf@mYpl@iEhEyYfLaIfHiTnt@gcA~m@_HjJkM`h@dG|YxQ`f@""",
+                """{gljConflOqRmf@qEoV|Ncl@rEwFbcAsm@hV_w@bi@}YpZen@vZme@f]_`A`_@ox@rb@gp@""",
+                """sjjiCyzblOrCyPtWwRjL}N~RaOpBPzJy^jG{HNgJzRke@T{I""",
+                """uqoiCibilObF`TjI|FlM~Uj@fJmFt]p[xVfLhSvPzNtJpNd`@jNbTtCrN|HeBfJaLbV""",
+                """}wfiCachlOcF}AwGcIcVsFgAgG""",
+                """kr}iCwnbmOkJl~A""",
+                """qbfjC_rfmOm^t_@}CjQ""",
+                """cg|iCqocmOkQx_@_IpH{V}N""",
+                """_gqjCevimOnGcAdEjD`Dw@rF_WtDoFpRlAfMuA~FaDjT`ItS_EbFzKbGh@~KfIlVd`@dIfF""",
+                """syajCidhmOcJdHsSbA{C~BcDne@yGzFaB|Jr@jT""",
+                """krkjCothmOlb@pJ~q@l^lJ~TpMzf@""",
+                """osdjCyycmO_AwFhDov@hCoH~JqJbKk\""",
+                """}bhjCqkemOaXm{@ut@o_@e`@aJ""",
+            ),
+        ),
+        Layer(
+            id = "rail",
+            kind = Kind.RAIL,
+            name = "Howrah-Mumbai main line",
+            polylines = listOf(
+                """_bcjCejelO{HsqHCbd@}EtOyJtHcn@rK{MrIo`E~zFyIlGmNfCiNmAiJcF""",
+                """g}mjCmqdlOyaA{oAqi@gVui@cb@ga@oKogDaP}\`@_b@|MksAxdAkt@`M""",
+                """{kcjCy|nlOJaqApnAw}FdXo{D~sBslE|Gm\t@cs@`Fe_@bt@_qAr{BycHdnGi_InxCwdClLuRnHkX|Bgs@""",
+                """cdhiCygfnOiCvs@wFxSgNbVizCneC{jGbzHcaCpnHsq@xkAoFx^i@ps@_Hn\}rBrhEcN`zAkJ~cBapAffGzIb{J""",
+                """{j_kCuvflOlu@sMhrAedA~a@_Nh]c@hgDbPna@tKri@~a@ni@fVtcAjrA""",
+                """ykcjCawnlODp^cFzO{JvH_l@|J}OdJq`EzzFiO|IsK~@}KuA{LqH""",
+            ),
+        ),
+    )
+
+    /** Label anchors (approximate locality centers). */
+    val places: List<Place> = listOf(
+        Place("Bistupur", 22.793, 86.1838),
+        Place("Sakchi", 22.8056, 86.207),
+        Place("Kadma", 22.804, 86.164),
+        Place("Sonari", 22.821, 86.172),
+        Place("Adityapur", 22.7897, 86.1588),
+        Place("Telco", 22.772, 86.252),
+        Place("Golmuri", 22.796, 86.224),
+        Place("Mango", 22.829, 86.216),
+        Place("Jugsalai", 22.7745, 86.183),
+        Place("NIT JSR", 22.7758, 86.1481),
+        Place("Tatanagar", 22.7683, 86.2011),
+    )
+}
