@@ -31,19 +31,7 @@ func (h *Handler) requestOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	key := hex.EncodeToString(pkgauth.HashToken(email))
-	decision, err := h.OTPRate.Allow(ctx, key)
-	if err == nil && decision.Allowed {
-		daily, initErr := h.mailboxLimiter()
-		if initErr != nil {
-			unavailable(w)
-			return
-		}
-		decision, err = daily.Allow(ctx, key)
-	}
-	if err != nil {
-		unavailable(w)
-		return
-	}
+	decision := h.checkMailboxLimits(ctx, key)
 	if !decision.Allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(decision.RetryAfter.Seconds())))))
 		httpx.WriteError(w, 429, httpx.CodeRateLimited, "try again later")

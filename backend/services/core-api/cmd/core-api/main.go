@@ -112,15 +112,19 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	otp, err := httpx.NewValkeyRateLimiter(vk, "rl:otp:", httpx.Limit{Burst: 1, Interval: time.Minute})
+	logger := slog.Default()
+	otp, err := auth.NewOTPBucket(vk, logger, "rl:otp:", httpx.Limit{Burst: 1, Interval: time.Minute})
 	if err != nil {
 		return err
 	}
 	mux := http.NewServeMux()
-	a := auth.Handler{DB: pool, IDs: ids, Signer: signer, Config: c, Google: &auth.Google{ClientID: c.GoogleClientID}, OTPRate: otp}
+	a := auth.Handler{DB: pool, IDs: ids, Signer: signer, Config: c,
+		Google:  &auth.Google{ClientID: c.GoogleClientID},
+		OTPRate: otp, DailyRate: auth.NewDailyOTPQuota(vk, logger),
+	}
 	a.Register(mux)
 	require := auth.RequireAuth(verifier)
-	logger := slog.Default()
+
 	communities.NewService(communities.NewPGStore(pool), ids, communities.NewValkeyPresence(vk), logger).
 		RegisterRoutes(mux, require, userIDFromCtx)
 	syncsvc.NewService(syncsvc.NewPGStore(pool), logger).RegisterRoutes(mux, require, userIDFromCtx)
@@ -132,6 +136,7 @@ func run() error {
 		Slowmode: &messages.FallbackSlowmode{
 			Primary:  messages.NewValkeySlowmode(vk),
 			Fallback: messages.NewMemorySlowmode(time.Now),
+			Logger:   logger,
 		},
 		OutboxWake: relay.WakeCh(),
 		Logger:     logger,
@@ -145,12 +150,12 @@ func run() error {
 	mux.Handle("PATCH /v1/users/me", require(http.HandlerFunc(u.Update)))
 	mux.Handle("POST /v1/devices/push-token", require(http.HandlerFunc(u.PushToken)))
 	mux.Handle("POST /v1/reports", require(reports.Handler{DB: pool, IDs: ids}))
-	otpIP, err := httpx.NewValkeyRateLimiter(vk, "rl:otp-ip:", httpx.Limit{Burst: 5, Interval: 30 * time.Second})
+	otpIP, err := auth.NewOTPBucket(vk, logger, "rl:otp-ip:", httpx.Limit{Burst: 5, Interval: 30 * time.Second})
 	if err != nil {
 		return err
 	}
-	key := httpx.RateLimitOptions{Key: func(r *http.Request) string { return clientIP(r, c.AppEnv) }}
-	otpOnly := httpx.RateLimitOptions{Key: func(r *http.Request) string {
+	key := httpx.RateLimitOptions{FailOpen: true, Logger: logger, Key: func(r *http.Request) string { return clientIP(r, c.AppEnv) }}
+	otpOnly := httpx.RateLimitOptions{Logger: logger, Key: func(r *http.Request) string {
 		if _, pattern := mux.Handler(r); pattern == "POST /v1/auth/otp/request" {
 			return key.Key(r)
 		}

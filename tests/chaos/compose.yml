@@ -1,0 +1,12 @@
+services:
+  core-api:
+    image: alpine:3
+    entrypoint: ["/app"]
+    volumes:
+      - ${CHAOS_DIR}/core-api:/app:ro
+  gateway-ws:
+    image: alpine:3
+    entrypoint: ["/app"]
+    restart: "no"
+    volumes:
+      - ${CHAOS_DIR}/gateway-ws:/app:ro

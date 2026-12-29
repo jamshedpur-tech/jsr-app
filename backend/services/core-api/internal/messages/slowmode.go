@@ -153,7 +153,7 @@ func (f *FallbackSlowmode) Acquire(ctx context.Context, channelID, userID int64,
 	if ctx.Err() != nil {
 		return nil, 0, err
 	}
-	f.logger().LogAttrs(ctx, slog.LevelWarn, "slowmode: primary failed, using fallback", slog.String("error", err.Error()))
+	f.logger().WarnContext(ctx, "slowmode unavailable", "fallback", "memory", "channel_id", channelID, "error", err)
 	return f.Fallback.Acquire(ctx, channelID, userID, ttl)
 }
 
