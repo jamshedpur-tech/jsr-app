@@ -7,7 +7,6 @@ import (
 	"net/mail"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,8 +30,7 @@ type Handler struct {
 	Google    GoogleVerifier
 	Config    config.Config
 	OTPRate   httpx.RateLimiter
-	dailyMu   sync.Mutex
-	dailyRate httpx.RateLimiter
+	DailyRate httpx.RateLimiter
 }
 
 func (h *Handler) Register(m *http.ServeMux) {

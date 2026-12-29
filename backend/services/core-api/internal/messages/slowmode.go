@@ -140,7 +140,6 @@ func (m *MemorySlowmode) Acquire(_ context.Context, channelID, userID int64, ttl
 // per-instance enforcement instead of failing sends.
 type FallbackSlowmode struct {
 	Primary  Slowmode
-	FailOpen bool // Skip the cooldown on primary errors instead of using Fallback.
 	Fallback Slowmode
 	Logger   *slog.Logger
 }
@@ -154,12 +153,7 @@ func (f *FallbackSlowmode) Acquire(ctx context.Context, channelID, userID int64,
 	if ctx.Err() != nil {
 		return nil, 0, err
 	}
-	if f.FailOpen {
-		f.logger().WarnContext(ctx, "slowmode unavailable", "fail_open", true, "channel_id", channelID, "error", err)
-		// A non-nil release signals admission. No slot was acquired.
-		return func(context.Context) error { return nil }, 0, nil
-	}
-	f.logger().LogAttrs(ctx, slog.LevelWarn, "slowmode: primary failed, using fallback", slog.String("error", err.Error()))
+	f.logger().WarnContext(ctx, "slowmode unavailable", "fallback", "memory", "channel_id", channelID, "error", err)
 	return f.Fallback.Acquire(ctx, channelID, userID, ttl)
 }
 

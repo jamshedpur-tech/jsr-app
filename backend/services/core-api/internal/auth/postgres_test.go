@@ -56,7 +56,7 @@ func TestPostgresAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := Handler{DB: pool, IDs: ids, Signer: testSigner(t), OTPRate: limit}
-	h.dailyRate, err = httpx.NewMemoryRateLimiter(httpx.Limit{Burst: dailyOTPRequests, Interval: 24 * time.Hour}, nil)
+	h.DailyRate, err = httpx.NewMemoryRateLimiter(httpx.Limit{Burst: dailyOTPRequests, Interval: 24 * time.Hour}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
