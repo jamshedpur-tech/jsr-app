@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">jamshedpur.tech</string>
+    <string name="voice_feature_title">Steel City Voice</string>
+    <string name="mentions">Mentions</string>
+    <string name="message_preview">%1$s: %2$s</string>
+    <string name="upload_failed">Couldn’t upload image</string>
+</resources>
