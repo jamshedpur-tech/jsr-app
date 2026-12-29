@@ -147,6 +147,7 @@ func run() error {
 	msg.RegisterRoutes(mux, require, userIDFromCtx)
 
 	u := users.Handler{DB: pool}
+	mux.Handle("PATCH /v1/me", require(http.HandlerFunc(u.Update)))
 	mux.Handle("PATCH /v1/users/me", require(http.HandlerFunc(u.Update)))
 	mux.Handle("POST /v1/devices/push-token", require(http.HandlerFunc(u.PushToken)))
 	mux.Handle("POST /v1/reports", require(reports.Handler{DB: pool, IDs: ids}))

@@ -41,6 +41,20 @@
 # SQLDelight uses direct calls. Preserve driver names in database diagnostics.
 -keepnames class app.cash.sqldelight.** implements app.cash.sqldelight.db.SqlDriver
 
+# Room derives the implementation name from the database class and calls
+# its no-arg constructor reflectively, including androidx.work.impl.WorkDatabase_Impl.
+-keep,allowoptimization class ** extends androidx.room.RoomDatabase {
+    <init>();
+}
+
+# WorkManager loads persisted worker names and App Startup reads manifest entries.
+-keep,allowoptimization class ** extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep,allowoptimization class ** implements androidx.startup.Initializer {
+    public <init>();
+}
+
 # FCM services are instantiated by Android. Leave unrelated SDK code shrinkable.
 -keep,allowoptimization class com.google.firebase.messaging.** extends android.app.Service {
     public <init>();
