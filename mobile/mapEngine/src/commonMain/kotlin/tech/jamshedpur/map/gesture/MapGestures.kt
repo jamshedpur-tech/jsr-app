@@ -10,6 +10,7 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.positionChange
@@ -101,6 +102,8 @@ suspend fun PointerInputScope.detectMapGestures(
                     pastSlop = phase.initialPan != Offset.Zero,
                     touchSlop = touchSlop,
                     startPosition = phase.position,
+                    initialPointers = phase.pointers,
+                    initialCentroid = phase.centroid,
                 )
                 if (result.pastSlop) {
                     val velocity = tracker.calculateVelocity()
@@ -132,8 +135,17 @@ private sealed interface TapPhase {
     /**
      * Pan/zoom has started: one finger moved past slop ([initialPan] holds the movement so far)
      * or a second finger landed ([initialPan] is zero and slop still applies).
+     *
+     * [pointers] and [centroid] describe the event that started the transform. They carry the
+     * second finger's down into [trackTransform], which only sees later events: without them a
+     * stationary two-finger tap (second finger down, then up) would look like one finger.
      */
-    class Transform(val initialPan: Offset, val position: Offset) : TapPhase
+    class Transform(
+        val initialPan: Offset,
+        val position: Offset,
+        val pointers: Int,
+        val centroid: Offset,
+    ) : TapPhase
 
     /** Someone else consumed the stream. */
     data object Cancelled : TapPhase
@@ -155,7 +167,10 @@ private suspend fun AwaitPointerEventScope.awaitTapOrTransformStart(
     while (true) {
         val event = awaitPointerEvent()
         val change = event.changes.firstOrNull { it.id == down.id } ?: return TapPhase.Cancelled
-        if (event.changes.count { it.pressed } > 1) return TapPhase.Transform(Offset.Zero, change.position)
+        val pressed = event.changes.count { it.pressed }
+        if (pressed > 1) {
+            return TapPhase.Transform(Offset.Zero, change.position, pressed, event.pressedCentroid())
+        }
         tracker.addPosition(change.uptimeMillis, change.position)
         if (!change.pressed) {
             change.consume()
@@ -165,7 +180,7 @@ private suspend fun AwaitPointerEventScope.awaitTapOrTransformStart(
         pan += change.positionChange()
         if (pan.getDistance() > touchSlop) {
             change.consume()
-            return TapPhase.Transform(pan, change.position)
+            return TapPhase.Transform(pan, change.position, pointers = 1, centroid = Offset.Unspecified)
         }
     }
 }
@@ -176,12 +191,14 @@ private suspend fun AwaitPointerEventScope.trackTransform(
     pastSlop: Boolean,
     touchSlop: Float,
     startPosition: Offset,
+    initialPointers: Int,
+    initialCentroid: Offset,
 ): TransformResult {
     var isPastSlop = pastSlop
     var zoomSinceDown = 1f
     var panSinceDown = Offset.Zero
-    var maxPointers = 1
-    var lastCentroid = Offset.Unspecified
+    var maxPointers = initialPointers
+    var lastCentroid = initialCentroid
     var endMillis = 0L
     // Virtual single-finger position for the velocity tracker. Integrating the centroid pan
     // keeps it continuous when fingers are added or lifted mid-gesture.
@@ -199,7 +216,9 @@ private suspend fun AwaitPointerEventScope.trackTransform(
         val zoomChange = event.calculateZoom()
         val panChange = event.calculatePan()
         val centroid = event.calculateCentroid(useCurrent = true)
-        if (centroid.isSpecified) lastCentroid = centroid
+        // Only multi-finger centroids: when a finger lifts, the centroid of the one left would
+        // move the two-finger-tap focus off the midpoint.
+        if (pressed >= 2 && centroid.isSpecified) lastCentroid = centroid
 
         if (!isPastSlop) {
             zoomSinceDown *= zoomChange
@@ -220,6 +239,22 @@ private suspend fun AwaitPointerEventScope.trackTransform(
         tracker.addPosition(time, trackerPosition)
     }
     return TransformResult(isPastSlop, maxPointers, lastCentroid, endMillis)
+}
+
+/**
+ * Mean position of the pressed pointers, including ones that went down in this event
+ * ([calculateCentroid] skips those because they were not pressed before).
+ */
+private fun PointerEvent.pressedCentroid(): Offset {
+    var sum = Offset.Zero
+    var count = 0
+    for (change in changes) {
+        if (change.pressed) {
+            sum += change.position
+            count++
+        }
+    }
+    return if (count == 0) Offset.Unspecified else sum / count.toFloat()
 }
 
 private suspend fun AwaitPointerEventScope.consumeUntilAllUp() {

@@ -4,6 +4,9 @@ package tech.jamshedpur.map.tiles
  * Small LRU map built on insertion-ordered [LinkedHashMap] (common Kotlin has no access-order
  * mode): a hit re-inserts the entry at the tail and eviction removes from the head.
  * Not thread-safe; the tile layer uses it from the main thread only.
+ *
+ * [maxEntries] is a hard cap. Raster maps size it with
+ * [RasterTileSource.DEFAULT_MAX_DECODED_TILES] (32 tiles: 16 MiB at RGB_565, 32 MiB at ARGB_8888).
  */
 internal class TileLruCache<K : Any, V : Any>(
     val maxEntries: Int,

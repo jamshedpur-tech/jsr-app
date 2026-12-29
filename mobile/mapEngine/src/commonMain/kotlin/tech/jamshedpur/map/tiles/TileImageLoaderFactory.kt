@@ -13,8 +13,9 @@ import coil3.PlatformContext
  *   this halves bitmap memory).
  * - JVM / iOS: Coil's default loader.
  *
- * Decoded bitmaps are cached by the tile layer itself (an LRU of 48 tiles), so requests skip
- * Coil's memory cache.
+ * Decoded bitmaps are cached by the tile layer itself (an LRU of
+ * [RasterTileSource.DEFAULT_MAX_DECODED_TILES] = 32 tiles per map), so requests skip Coil's
+ * memory cache.
  */
 object TileImageLoaderFactory {
     const val DISK_CACHE_MAX_BYTES: Long = 64L * 1024 * 1024

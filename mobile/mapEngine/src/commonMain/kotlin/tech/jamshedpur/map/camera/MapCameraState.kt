@@ -256,7 +256,12 @@ class MapCameraState(
             AnimationState(initialValue = 0f, initialVelocity = speed).animateDecay(decay) {
                 val step = value - travelled
                 travelled = value
-                if (!panBy(unitX * step, unitY * step)) cancelAnimation()
+                val dx = unitX * step
+                val dy = unitY * step
+                // The first frame reports the initial value (zero travel). panBy(0, 0) returns
+                // false, which would otherwise read as "hit the bounds" and cancel every fling.
+                if (dx == 0f && dy == 0f) return@animateDecay
+                if (!panBy(dx, dy)) cancelAnimation()
             }
         }
     }

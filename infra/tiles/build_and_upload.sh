@@ -168,27 +168,44 @@ fi
 
 # ---- 3. Upload --------------------------------------------------------------------------------
 s3() { aws --endpoint-url "$R2_ENDPOINT" "$@"; }
-rclone_remote() {
-    # Configured from the environment only; nothing is written to disk.
-    export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare
-    export RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT" RCLONE_CONFIG_R2_ACL=private
-    export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
-    export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
-    echo "r2:$R2_BUCKET"
+list_failed() {
+    echo "Could not list $R2_BUCKET/$TILE_VERSION/ via $UPLOADER (exit $1). Refusing to upload:" \
+        "an unreadable prefix is never treated as empty." >&2
+    exit 1
 }
 
+# Overwrite protection fails closed: any listing error stops the run before the first upload.
 case $UPLOADER in
     aws)
+        command -v aws >/dev/null 2>&1 || { echo "aws CLI not found" >&2; exit 1; }
+        rc=0
         existing=$(s3 s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix "$TILE_VERSION/" \
-            --max-items 1 --query 'KeyCount' --output text 2>/dev/null || echo 0)
+            --page-size 1 --max-items 1 --query 'length(Contents || `[]`)' --output text) || rc=$?
+        ((rc == 0)) || list_failed "$rc"
         ;;
     rclone)
-        remote=$(rclone_remote)
-        existing=$(rclone lsf --max-depth 1 "$remote/$TILE_VERSION/" 2>/dev/null | head -n 1 | wc -l)
+        command -v rclone >/dev/null 2>&1 || { echo "rclone not found" >&2; exit 1; }
+        # The remote is configured from the environment only; nothing is written to disk. Exported
+        # here in the main shell (not inside $(...)) so every later rclone call sees it.
+        export RCLONE_CONFIG_R2_TYPE=s3 RCLONE_CONFIG_R2_PROVIDER=Cloudflare
+        export RCLONE_CONFIG_R2_ENDPOINT="$R2_ENDPOINT" RCLONE_CONFIG_R2_ACL=private
+        export RCLONE_CONFIG_R2_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID"
+        export RCLONE_CONFIG_R2_SECRET_ACCESS_KEY="$AWS_SECRET_ACCESS_KEY"
+        remote="r2:$R2_BUCKET"
+        rc=0
+        listing=$(rclone lsf --max-depth 1 "$remote/$TILE_VERSION/") || rc=$?
+        case $rc in
+            0) existing=$(grep -c . <<<"$listing" || true) ;;
+            # rclone exit 3 is "directory not found": nothing has been published under this prefix.
+            3) existing=0 ;;
+            *) list_failed "$rc" ;;
+        esac
         ;;
     *) echo "UPLOADER must be aws or rclone" >&2; exit 2 ;;
 esac
-if [[ $existing != 0 && $existing != None && $FORCE != 1 ]]; then
+[[ $existing =~ ^[0-9]+$ ]] ||
+    { echo "Unexpected listing result '$existing' for $R2_BUCKET/$TILE_VERSION/. Refusing to upload." >&2; exit 1; }
+if ((existing > 0)) && [[ $FORCE != 1 ]]; then
     echo "$R2_BUCKET/$TILE_VERSION/ already exists. Tiles are immutable: bump TILE_VERSION (or FORCE=1)." >&2
     exit 1
 fi

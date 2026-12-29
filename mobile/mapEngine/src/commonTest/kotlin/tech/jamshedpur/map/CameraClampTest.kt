@@ -1,11 +1,14 @@
 package tech.jamshedpur.map
 
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import tech.jamshedpur.map.camera.MapCameraState
 import tech.jamshedpur.map.geo.GeoBounds
 import tech.jamshedpur.map.geo.JamshedpurBounds
@@ -16,6 +19,19 @@ private const val WIDTH_PX = 1080
 private const val HEIGHT_PX = 2340
 private const val DENSITY = 2.625f
 private const val EPS = 1e-12
+
+/** Hands out 60 Hz frames immediately and counts them, so decay animations run instantly. */
+private class FakeFrameClock : MonotonicFrameClock {
+    var frames = 0
+        private set
+    private var nanos = 0L
+
+    override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R {
+        frames++
+        nanos += 16_666_667L
+        return onFrame(nanos)
+    }
+}
 
 class CameraClampTest {
     private val area = JamshedpurBounds.MercatorBounds
@@ -149,5 +165,33 @@ class CameraClampTest {
         assertTrue(fit in 10.7f..10.85f, "fit=$fit")
         val tiny = GeoBounds(22.80, 86.20, 22.8001, 86.2001)
         assertEquals(17.5f, camera.fitZoom(tiny.toMercatorRect(), 0f))
+    }
+
+    @Test
+    fun flingMovesTheCameraAndClampsAtTheBounds() = runTest {
+        val camera = camera(15f)
+        val clock = FakeFrameClock()
+        val startX = camera.centerX
+        val startY = camera.centerY
+
+        // Finger flicks left: the content follows it, so the camera center moves east.
+        withContext(clock) { camera.fling(-6_000f, 0f) }
+        assertTrue(camera.centerX > startX, "fling must move the camera (frame 0 has zero travel)")
+        assertEquals(startY, camera.centerY, EPS)
+        assertTrue(clock.frames > 10, "decay ran for ${clock.frames} frames")
+
+        // Hard flicks toward the bottom-right drag the content there until the viewport is
+        // pinned in the north-west corner of the service area.
+        repeat(10) { withContext(clock) { camera.fling(20_000f, 20_000f) } }
+        val visible = camera.projection().visibleWorldRect()
+        assertEquals(area.left, visible.left, EPS)
+        assertEquals(area.top, visible.top, EPS)
+
+        // At the corner a fling stops on its first moving frame instead of decaying in place.
+        val before = clock.frames
+        withContext(clock) { camera.fling(20_000f, 20_000f) }
+        assertTrue(clock.frames - before <= 3, "clamped fling ran ${clock.frames - before} frames")
+        assertEquals(area.left, camera.projection().visibleWorldRect().left, EPS)
+        assertEquals(area.top, camera.projection().visibleWorldRect().top, EPS)
     }
 }

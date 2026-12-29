@@ -18,6 +18,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import tech.jamshedpur.map.geo.GeoBounds
 import tech.jamshedpur.map.geo.JamshedpurBounds
 import tech.jamshedpur.map.geo.MercatorRect
@@ -31,8 +33,15 @@ import tech.jamshedpur.map.geo.TileRange
  * versioned prefix (`https://tiles.jamshedpur.tech/v3`) with an immutable one-year Cache-Control,
  * and switch versions by changing [baseUrl].
  *
- * Each map keeps up to [maxDecodedTiles] decoded bitmaps in an LRU (48 x 512 px tiles is 24 MB in
- * RGB_565). Loads for tiles that leave the viewport are cancelled.
+ * Bitmap memory per map is bounded on two sides:
+ * - At most [maxDecodedTiles] decoded bitmaps stay in the [TileLruCache]. The default of 32 is
+ *   16 MiB of 512 x 512 RGB_565 tiles (512 KiB each, Android) and 32 MiB worst case for
+ *   ARGB_8888 (1 MiB each, JVM / iOS). A 411 x 891 dp portrait phone shows at most 24 tiles
+ *   (4 x 6 at the 0.71x minimum tile scale), so 32 leaves room for fallback ancestors; raise it
+ *   for tablet-sized maps.
+ * - At most [MAX_CONCURRENT_LOADS] requests (fetch + decode) run at once. The rest wait in FIFO
+ *   order for a permit, so a fast pan or fling never starts dozens of decodes in parallel, and a
+ *   queued load whose tile leaves the viewport is cancelled before it allocates anything.
  */
 class RasterTileSource(
     val baseUrl: String,
@@ -74,7 +83,12 @@ class RasterTileSource(
         const val DEFAULT_MIN_ZOOM = 10
         const val DEFAULT_MAX_ZOOM = 17
         const val DEFAULT_TILE_SIZE_PX = 512
-        const val DEFAULT_MAX_DECODED_TILES = 48
+
+        /** 32 x 512 KiB = 16 MiB at RGB_565; 32 MiB worst case at ARGB_8888. */
+        const val DEFAULT_MAX_DECODED_TILES = 32
+
+        /** In-flight fetch + decode limit per map: at most 6 extra decoded bitmaps (3-6 MiB). */
+        const val MAX_CONCURRENT_LOADS = 6
     }
 }
 
@@ -85,6 +99,9 @@ private class RasterTileSession(
 ) : TileSession {
     private val bitmaps = TileLruCache<TileId, ImageBitmap>(source.maxDecodedTiles)
     private val loads = HashMap<TileId, Job>()
+
+    /** Bounds in-flight fetch + decode work, see [RasterTileSource.MAX_CONCURRENT_LOADS]. */
+    private val loadPermits = Semaphore(permits = RasterTileSource.MAX_CONCURRENT_LOADS)
 
     /** Tiles that failed while visible. Retried once they leave and re-enter the viewport. */
     private val failed = HashSet<TileId>()
@@ -144,16 +161,21 @@ private class RasterTileSession(
     private fun startLoad(tile: TileId) {
         // LAZY so the job is in [loads] before it can possibly complete.
         val job = context.scope.launch(start = CoroutineStart.LAZY) {
-            val request = ImageRequest.Builder(context.platformContext)
-                .data(source.urlFor(tile))
-                .size(source.tileSizePx, source.tileSizePx)
-                .memoryCachePolicy(CachePolicy.DISABLED)
-                .build()
-            val result = imageLoader.execute(request)
-            ensureActive()
-            val bitmap = (result as? SuccessResult)?.image?.let { image ->
-                runCatching { image.toTileImageBitmap() }.getOrNull()
+            // A load cancelled while it waits for a permit (tile left the viewport, session
+            // closed) never fetches or decodes. The permit is held until the bitmap is decoded.
+            val bitmap = loadPermits.withPermit {
+                val request = ImageRequest.Builder(context.platformContext)
+                    .data(source.urlFor(tile))
+                    .size(source.tileSizePx, source.tileSizePx)
+                    .memoryCachePolicy(CachePolicy.DISABLED)
+                    .build()
+                val result = imageLoader.execute(request)
+                ensureActive()
+                (result as? SuccessResult)?.image?.let { image ->
+                    runCatching { image.toTileImageBitmap() }.getOrNull()
+                }
             }
+            ensureActive()
             if (loads[tile] === coroutineContext[Job]) loads.remove(tile)
             if (closed) return@launch
             if (bitmap == null) {
