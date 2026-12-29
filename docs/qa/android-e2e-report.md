@@ -8,9 +8,14 @@ and `notify-worker`) ran with PostgreSQL 17, NATS JetStream, Valkey 9 and MinIO.
 
 ## Release artifacts
 
-R8 Full Mode and ABI splits were enabled for the builds at `0830164` and
-`60105b0`. All three artifacts passed the **< 10 MB** budget. The ARM64 APK
-had 73% headroom. The bundle includes the `:voiceFeature` dynamic feature.
+Both builds (`0830164` and `60105b0`) used R8 Full Mode. Standalone
+`assembleRelease` enables `splits.abi` for the two split APKs. The
+`arm64-v8a` APK measured 2.66 MB, leaving 73% headroom under the 10 MB budget.
+
+`bundleRelease` disables `splits.abi` so the AAB can include `:voiceFeature`.
+The whole universal AAB measured 6,505,330 B (6.51 MB). This provides a
+conservative upper bound for the budget check. The per-ABI Play download
+size was not measured.
 
 | Artifact | Bytes | MiB | MB | Result |
 | --- | ---: | ---: | ---: | --- |
@@ -48,14 +53,20 @@ Coverage included these tests.
 - `emailToSixDigitOtpToValidatedProfile`
 - `communitySwitchShowsUnreadAndMentionBadgesAndOpensChannel`
 - `composerCapsPasteAtFourThousandWithoutSplittingEmoji`
-- `discoverMembersProfileAndModerationFlows`
+- `optimisticSendReconcilesInPlace`
+- `reactionAndReplyActionsTargetTheSelectedMessage`
+- `discoveryOffersOnlyPublicCommunitiesForJoining`
+- `memberDrawerGroupsPresenceAndReportsTheRightMember`
+- `profileSavesOnlyChangedFields`
+- `reportRequiresReasonAndSubmitsMessageDetails`
 
 ## Live full-stack protocol verification
 
 Onboarding exposed a route mismatch. Mobile `JsrApiClient.updateProfile`
 sent `PATCH /v1/me`, while `core-api` mounted `PATCH /v1/users/me`.
-PR #38 (`0830164`) registered both routes. The following Protobuf + Zstd
-requests returned **HTTP 200** through `adb reverse`.
+PR #38 (`0830164`) added the `PATCH /v1/me` alias and preserved the existing
+`PATCH /v1/users/me` route. The following Protobuf + Zstd requests returned
+**HTTP 200** through `adb reverse`.
 
 | Request | Live verification |
 | --- | --- |
@@ -69,8 +80,10 @@ requests returned **HTTP 200** through `adb reverse`.
 | `GET /v1/communities/discover` | Community discovery succeeded. |
 
 The live WebSocket showed `● Connected`, and `ProfileSettingsScreen` showed
-`LIVE`. Across all four [viewport and font-scale combinations](visual-audit-final.md),
-there were zero fatal exceptions (`fatal_logcat.txt`, 0 bytes).
+`LIVE`. E2E capture covered all four combinations of 360 dp and 412 dp widths
+with 1.0× and 1.3× font scales, with zero fatal exceptions (`fatal_logcat.txt`,
+0 bytes). The [Round 1 visual audit](visual-audit-final.md) reviewed 18
+curated screenshots and excluded Flagship at 1.3×.
 
 ## Before Play Store release
 

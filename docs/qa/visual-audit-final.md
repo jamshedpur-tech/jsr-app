@@ -6,9 +6,16 @@ pill covering the last message’s reactions.
 
 ## Scope and 10-point Steel City OLED rubric
 
-Round 1 covered all 10 app screens in 18 curated live Android 14 screenshots.
-The capture matrix included Compact (360×800 dp) and Flagship (412×915 dp),
-each at 1.0× and 1.3× font scale. The checklist below reconstructs the rubric
+E2E capture covered all four combinations of Compact (360×800 dp) and
+Flagship (412×915 dp) at 1.0× and 1.3× font scales.
+
+Round 1 covered all 10 app screens in 18 curated Android 14 screenshots.
+The audit focused on Compact at 1.3× (worst case for large text on a small
+screen) and Flagship at 1.0×. It also included one Compact 1.0× onboarding
+screenshot and the R8 release smoke capture. The 18 images excluded
+Flagship at 1.3×.
+
+The checklist below reconstructs the rubric
 from the project’s layout and color rules and the reported findings.
 
 1. **Viewport fit.** Keep content within the screen width, including at 360 dp and 1.3× text.
@@ -43,7 +50,8 @@ filename and finding.
 - **VIS-005 · Major.** In `05_chat_unread_compact360_13x.png`, the amber
   “5 unread” pill covered the bottom message’s 🔥 1, 🚀 1 and 👍 1 reactions.
   In `ChatScreen.kt`, `JumpToBottomPill` moved out of the timeline overlay
-  `Box` into a centered row between the weighted timeline and `TypingIndicator`.
+  `Box` into a centered slot in the parent `Column` between the weighted
+  timeline and `TypingIndicator`.
   It now has `8.dp` vertical spacing and a `48.dp` minimum touch target.
 - **VIS-001 and VIS-002 · Minor.** In `IntroSplashScreen.kt`, “Tap to enter”
   changed from `TextMuted` to `TextSecondary` to improve contrast.
