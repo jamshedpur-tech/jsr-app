@@ -8,7 +8,7 @@ android {
         version = release(37) { minorApiLevel = 1 }
     }
     defaultConfig {
-        minSdk = 23
+        minSdk = 24
     }
 }
 

@@ -16,7 +16,7 @@ android {
 
     defaultConfig {
         applicationId = "tech.jamshedpur.app"
-        minSdk = 23
+        minSdk = 24
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
@@ -47,15 +47,18 @@ android {
     }
 
     splits.abi {
-        isEnable = true
+        // Dynamic feature bundles require a single base APK, including combined CI builds.
+        isEnable = gradle.startParameter.taskNames.none { it.contains("bundle", ignoreCase = true) }
         reset()
         include("arm64-v8a", "x86_64")
     }
-    dynamicFeatures += ":voiceFeature"
+    // On-demand features require an unfiltered base resource output.
+    if (!splits.abi.isEnable) dynamicFeatures += ":voiceFeature"
 }
 
 dependencies {
     implementation(project(":shared"))
+    implementation(libs.ktor.core)
     implementation(project(":composeApp"))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.process)

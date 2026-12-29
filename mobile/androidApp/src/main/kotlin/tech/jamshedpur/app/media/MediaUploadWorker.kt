@@ -3,6 +3,8 @@ package tech.jamshedpur.app.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import androidx.work.Constraints
@@ -21,6 +23,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import tech.jamshedpur.app.BuildConfig
 import tech.jamshedpur.app.JsrApplication
+import tech.jamshedpur.shared.network.ApiException
 import tech.jamshedpur.shared.network.JsrApiClient
 import kotlin.math.roundToInt
 
@@ -57,15 +60,21 @@ class MediaUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
                     "object_key" to signed.object_key,
                     "public_url" to signed.public_url,
                 ))
-                status == 408 || status == 429 || status >= 500 -> retryTransient()
-                else -> Result.failure()
+                else -> httpFailure(status)
             }
+        } catch (error: ApiException) {
+            httpFailure(error.status.value)
         } catch (_: IOException) {
             retryTransient()
         } catch (_: Exception) {
             ensureActive()
             Result.failure()
         }
+    }
+
+    private fun httpFailure(status: Int) = when (status) {
+        408, 429, in 500..599 -> retryTransient()
+        else -> Result.failure()
     }
 
     private fun retryTransient() = if (runAttemptCount < 3) Result.retry() else Result.failure()
@@ -76,12 +85,23 @@ class MediaUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         if (options.outWidth <= 0 || options.outHeight <= 0) return null
+        options.inSampleSize = 1
         val longest = maxOf(options.outWidth, options.outHeight)
         while (longest / options.inSampleSize >= MAX_EDGE * 2) options.inSampleSize *= 2
         options.inJustDecodeBounds = false
-        val source = resolver.openInputStream(uri)?.use {
+        val orientation = resolver.openInputStream(uri)?.use {
+            try {
+                ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            } catch (_: IOException) {
+                // Older Android versions cannot read EXIF from every decodable image format.
+                ExifInterface.ORIENTATION_NORMAL
+            }
+        } ?: return null
+        val decoded = resolver.openInputStream(uri)?.use {
             BitmapFactory.decodeStream(it, null, options)
         } ?: return null
+        val source = orient(decoded, orientation)
+        if (source !== decoded) decoded.recycle()
         val scale = MAX_EDGE.toDouble() / maxOf(source.width, source.height)
         val scaled = if (scale >= 1) source else Bitmap.createScaledBitmap(
             source,
@@ -98,6 +118,27 @@ class MediaUploadWorker(context: Context, params: WorkerParameters) : CoroutineW
         } finally {
             scaled.recycle()
         }
+    }
+
+    private fun orient(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.setScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(-90f)
+            else -> return bitmap
+        }
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
     private fun upload(url: String, bytes: ByteArray): Int {

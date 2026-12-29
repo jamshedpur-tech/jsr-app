@@ -53,6 +53,7 @@ class MainActivity : ComponentActivity() {
                     container = container,
                     skipIntroInitially = warm,
                     showDevQuickLogin = BuildConfig.DEBUG,
+                    mediaBaseUrl = BuildConfig.MEDIA_BASE_URL,
                     onPickImageAttachment = { callback ->
                         onPicked = callback
                         picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
