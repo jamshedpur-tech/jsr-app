@@ -16,6 +16,7 @@ import (
 	pkgauth "github.com/jamshedpur-tech/jsr-app/backend/pkg/auth"
 	pb "github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/httpx"
+	"github.com/jamshedpur-tech/jsr-app/backend/pkg/rbac"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/snowflake"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/config"
 )
@@ -130,8 +131,8 @@ func (h *Handler) account(ctx context.Context, tx pgx.Tx, provider int16, sub, e
 		return 0, err
 	}
 	if tag.RowsAffected() == 1 {
-		_, err = tx.Exec(ctx, `INSERT INTO memberships(community_id,user_id)
- VALUES ((SELECT id FROM communities WHERE slug='jamshedpur-tech'),$1)`, id)
+		_, err = tx.Exec(ctx, `INSERT INTO memberships(community_id,user_id,role_bits)
+ VALUES ((SELECT id FROM communities WHERE slug='jamshedpur-tech'),$1,$2)`, id, int64(rbac.RoleMember))
 		if err != nil {
 			return 0, err
 		}

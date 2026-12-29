@@ -15,6 +15,7 @@ import (
 	"github.com/jamshedpur-tech/jsr-app/backend/migrations"
 	pb "github.com/jamshedpur-tech/jsr-app/backend/pkg/gen/jsr/v1"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/httpx"
+	"github.com/jamshedpur-tech/jsr-app/backend/pkg/rbac"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/snowflake"
 	"google.golang.org/protobuf/proto"
 )
@@ -111,9 +112,12 @@ func TestPostgresAuth(t *testing.T) {
 	if first.User.Id != second.User.Id || first.RefreshToken == second.RefreshToken {
 		t.Fatal("account linking failed")
 	}
-	var count int
-	if err = pool.QueryRow(ctx, "SELECT count(*) FROM memberships WHERE community_id=10 AND user_id=$1", first.User.Id).Scan(&count); err != nil || count != 1 {
+	var roleBits int64
+	if err = pool.QueryRow(ctx, "SELECT role_bits FROM memberships WHERE community_id=10 AND user_id=$1", first.User.Id).Scan(&roleBits); err != nil {
 		t.Fatal("membership", err)
+	}
+	if roleBits != int64(rbac.RoleMember) {
+		t.Fatalf("default community role = %d, want %d", roleBits, rbac.RoleMember)
 	}
 	results := make(chan *pb.AuthTokens, 2)
 	for range 2 {

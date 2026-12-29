@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	pkgauth "github.com/jamshedpur-tech/jsr-app/backend/pkg/auth"
+	"github.com/jamshedpur-tech/jsr-app/backend/pkg/rbac"
+	"github.com/jamshedpur-tech/jsr-app/backend/pkg/snowflake"
 )
 
 func testSigner(t *testing.T) *pkgauth.Signer {
@@ -121,10 +123,11 @@ func (f rowFunc) Scan(dst ...any) error { return f(dst...) }
 
 type fakeTx struct {
 	pgx.Tx
-	attempts                    int
-	expired, revoked, committed bool
-	update                      string
-	arg                         any
+	newUserID, memberID, roleBits int64
+	attempts                      int
+	expired, revoked, committed   bool
+	update                        string
+	arg                           any
 }
 
 func (f *fakeTx) Begin(context.Context) (pgx.Tx, error) { return f, nil }
@@ -136,6 +139,10 @@ func (f *fakeTx) Rollback(context.Context) error { return nil }
 func (f *fakeTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
 	return rowFunc(func(dst ...any) error {
 		switch {
+		case strings.HasPrefix(query, "SELECT user_id FROM auth_identities"):
+			return pgx.ErrNoRows
+		case strings.HasPrefix(query, "INSERT INTO auth_identities"):
+			*dst[0].(*int64) = f.newUserID
 		case strings.Contains(query, "email_otps"):
 			*dst[0].(*[]byte) = pkgauth.HashToken("012345")
 			*dst[1].(*int) = f.attempts
@@ -153,9 +160,34 @@ func (f *fakeTx) QueryRow(_ context.Context, query string, _ ...any) pgx.Row {
 }
 
 func (f *fakeTx) Exec(_ context.Context, query string, args ...any) (pgconn.CommandTag, error) {
+	switch {
+	case strings.HasPrefix(query, "INSERT INTO users"):
+		f.newUserID = args[0].(int64)
+		return pgconn.NewCommandTag("INSERT 0 1"), nil
+	case strings.HasPrefix(query, "INSERT INTO memberships"):
+		f.memberID = args[0].(int64)
+		f.roleBits = args[1].(int64)
+		return pgconn.NewCommandTag("INSERT 0 1"), nil
+	}
 	f.update = query
 	f.arg = args[0]
 	return pgconn.CommandTag{}, nil
+}
+
+func TestNewAccountJoinsAsMember(t *testing.T) {
+	ids, err := snowflake.New(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := Handler{IDs: ids}
+	tx := &fakeTx{}
+	uid, err := h.account(t.Context(), tx, 1, "subject", "new@example.org", "New User")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tx.memberID != uid || tx.roleBits != int64(rbac.RoleMember) {
+		t.Fatalf("membership = (%d, %d), want (%d, %d)", tx.memberID, tx.roleBits, uid, rbac.RoleMember)
+	}
 }
 
 func TestOTPAttemptsAndExpiry(t *testing.T) {
