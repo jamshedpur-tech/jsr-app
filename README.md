@@ -1,6 +1,6 @@
 # jamshedpur.tech
 
-A city-scale, Discord-style social platform for Jamshedpur. The Android client is built with Kotlin Multiplatform and Compose Multiplatform. The backend is four small Go services that exchange binary Protobuf frames. The MVP runs on a single Oracle Cloud Always Free ARM64 VM with a hosting bill of **₹0/month**.
+A city-scale, Discord-style social platform for Jamshedpur. The Android client is built with Kotlin Multiplatform and Compose Multiplatform. The backend is four small Go services that exchange binary Protobuf frames. The MVP runs on a single Oracle Cloud Always Free ARM64 VM. The hosting bill is **₹0/month while aggregate usage stays inside every free tier**: for example, at most 100 OTP emails per day across all users and under 10 GB-month of R2 storage. [docs/COST_AUDIT.md](docs/COST_AUDIT.md) lists every condition.
 
 [![backend](https://github.com/jamshedpur-tech/jsr-app/actions/workflows/backend.yml/badge.svg)](.github/workflows/backend.yml)
 [![mobile](https://github.com/jamshedpur-tech/jsr-app/actions/workflows/mobile.yml/badge.svg)](.github/workflows/mobile.yml)
@@ -13,19 +13,21 @@ Every number below was measured and is copied exactly from its source report.
 
 | Gate | Budget | Measured | Source |
 |---|---:|---:|---|
-| `gateway-ws` RSS at 5,000 idle sockets | < 250 MB | **223.73 MB** (218,488 kB VmRSS = 223,731,712 bytes) | [load report](docs/qa/load-report.md) |
-| Full stack RAM, 7 containers, 5,000 idle sockets | < 1.2 GB | **349.562 MiB** | [load report](docs/qa/load-report.md) |
+| `gateway-ws` RSS at 5,000 idle sockets (one identity) | < 250 MB | **223.73 MB** (218,488 kB VmRSS = 223,731,712 bytes) | [load report](docs/qa/load-report.md) |
+| Full stack RAM, 7 containers, 5,000 idle sockets (one identity) | < 1.2 GB | **349.562 MiB** | [load report](docs/qa/load-report.md) |
 | Full stack RAM, highest sampled total | < 2.5 GB | **379.999 MiB** | [load report](docs/qa/load-report.md) |
-| Server publish → peer WS delivery p95 at 500 msg/s | < 40 ms | **2.689609 ms** (p50 1.157119 ms, p99 4.494380 ms, 472,500 timed deliveries) | [load report](docs/qa/load-report.md) |
+| Server publish → peer WS delivery p95 at 500 msg/s, 63 timed receivers | < 40 ms | **2.689609 ms** (p50 1.157119 ms, p99 4.494380 ms, 472,500 timed deliveries) | [load report](docs/qa/load-report.md) |
 | Chaos drills (broker pause, Valkey restart, reconnect, backpressure + drain) | all pass | **4/4 PASS** | [chaos report](docs/qa/chaos-report.md) |
 | Security suite under `-race` | all pass | **7/7 attack vectors, 92/92 subtests PASS** | [security report](docs/qa/security-report.md) |
 | Encrypted backup → R2-compatible store → restore | exact parity | **5/5 tables, 28/28 rows identical by count and SHA-256** | [backup report](docs/qa/backup-restore-report.md) |
 | Android `arm64-v8a` release APK (R8 Full Mode) | n/a | **2,607,370 bytes (2.6 MB)** | [PR #32 release verification](https://github.com/jamshedpur-tech/jsr-app/pull/32) |
 | Android release AAB (all ABIs + `voiceFeature`) | < 10 MB | **6,505,330 bytes (6.5 MB)** | [PR #32 release verification](https://github.com/jamshedpur-tech/jsr-app/pull/32) |
 
-**Measurement conditions.** The load, chaos, security and backup runs used Linux x86-64 hosts on 2026-12-29 with loopback networking and no TLS, Caddy or WAN latency. They have not yet been repeated on the OCI ARM64 target. The gateway RSS figure was measured with `GOMEMLIMIT=195MiB`. With the `320MiB` value in `infra/docker-compose.yml` the same test measured 280,920 kB and failed the gate, so [the deployment runbook](docs/DEPLOYMENT.md#6-host-override-file) applies the tested value. The idle test reused one user identity across all 5,000 sockets.
+**Measurement conditions.** The load, chaos, security and backup runs used Linux x86-64 hosts on 2026-12-29 and have not yet been repeated on the OCI ARM64 target. The load run used loopback networking with no TLS, Caddy or WAN latency. The chaos and backup drills ran on local Docker stacks without Caddy. The security suite ran its production-mode `core-api` against an in-process Resend fake behind a local TLS proxy with a private CA.
 
-**Not yet measured.** Cold start TTID (< 450 ms), chat scroll jank over 1,000 messages (< 1% slow frames) and optimistic send to render (< 16 ms) have Macrobenchmark and Baseline Profile harnesses in `mobile/benchmark` and `mobile/baselineprofile`, but no device run has been recorded.
+The load report contains two separate scenarios, and neither establishes a user ceiling. The idle test held 5,000 sockets that all used one user identity (user 1). The latency test timed 63 receivers, plus one k6 observer that counted events without timing them. The gateway RSS figure was measured with `GOMEMLIMIT=195MiB`. With the `320MiB` value in `infra/docker-compose.yml` the same test measured 280,920 kB and failed the gate, so [the deployment runbook](docs/DEPLOYMENT.md#6-host-override-file) applies the tested value.
+
+**Not yet measured.** Cold start TTID (< 450 ms) and chat scroll jank over 1,000 messages (< 1% slow frames) have Macrobenchmark harnesses in `mobile/benchmark` (`StartupBenchmark`, `ChatScrollBenchmark`) and a Baseline Profile generator in `mobile/baselineprofile`, but no device run has been recorded. Optimistic send to render (< 16 ms) has **no benchmark yet**. `DeltaSyncAndOptimisticTest` checks the behavior of the optimistic queue on the JVM but does not time rendering.
 
 ## Architecture
 
@@ -63,7 +65,7 @@ flowchart LR
   CORE -- "outbox relay" --> NATS
   NATS --> GW
   NATS --> NOTIFY
-  NATS -- "jsr.media.verify" --> MEDIA
+  NATS -- "jsr.media.verify<br/>(no production publisher yet)" --> MEDIA
   CORE --> VK
   GW --> VK
   NOTIFY --> VK
@@ -87,7 +89,7 @@ flowchart LR
 | `core-api` | Google ID token and Email OTP login, PASETO v4.public access tokens with rotating refresh families, bootstrap, delta sync, messages, reactions, communities, RBAC, shadowban, reports, transactional outbox relay | 8080 | 256 MiB |
 | `gateway-ws` | `coder/websocket` hub for binary Protobuf frames, ref-counted NATS subscriptions, Valkey presence, slow-consumer `ForceResync` + close 4008, SIGTERM drain with close 1001 | 8081 | 384 MiB |
 | `media-worker` | SigV4 presigned PUT to R2 bound to `Content-Type`, `Content-Length` and `If-None-Match: *`; 512-byte magic-byte verifier; orphan reaper | 8082 | 128 MiB |
-| `notify-worker` | JetStream consumer, Valkey MGET online suppression, 2 s mention coalescer, FCM HTTP v1 sender (logs instead of sending when credentials are absent) | n/a | 128 MiB |
+| `notify-worker` | JetStream consumer, Valkey MGET online suppression, 2 s mention coalescer, FCM HTTP v1 sender (logs instead of sending when credentials are absent) | 8083 (internal `/healthz` only) | 128 MiB |
 
 Shared code lives in `backend/pkg`: Snowflake IDs, PASETO auth, RBAC bitmasks, NATS subjects and stream bootstrap (`natsub`), the HTTP Protobuf/Zstd codec and middleware (`httpx`), and generated Protobuf types. Goose migrations in `backend/migrations` are embedded in `core-api` and applied on startup.
 
@@ -123,7 +125,7 @@ make mobile-release             # R8 release APK + AAB
 make compose-dev-down           # stops the stack and DELETES dev volumes
 ```
 
-The dev override (`infra/docker-compose.dev.yml`) swaps every production adapter for a free local one. Ports bind to `127.0.0.1`: API on 8080, WS on 8081, media on 8082, and MinIO on 9000 with its console on 9001.
+The dev override (`infra/docker-compose.dev.yml`) swaps every production adapter for a free local one. Ports bind to `127.0.0.1`: API on 8080, WS on 8081, media on 8082, and MinIO on 9000 with its console on 9001. `notify-worker` serves `/healthz` on 8083 inside the Compose network only; that port is not published.
 
 | Production adapter | Dev adapter |
 |---|---|
@@ -174,11 +176,11 @@ docs/                  toolchain-manifest.md, qa/ reports, DEPLOYMENT.md, COST_A
 ## Documentation
 
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): production runbook for OCI Always Free A1, Cloudflare R2, secrets, launch, backups and restore.
-- [docs/COST_AUDIT.md](docs/COST_AUDIT.md): line-by-line ₹0/month audit and scaling thresholds.
+- [docs/COST_AUDIT.md](docs/COST_AUDIT.md): line-by-line ₹0/month audit, the usage conditions it depends on, and scaling thresholds.
 - [docs/qa/](docs/qa/): load, chaos, security and backup/restore reports.
 - [infra/README.md](infra/README.md): Compose details for single-node deployment.
 - [AGENTS.md](AGENTS.md): engineering contract, branching and review rules.
 
 ## Contributing
 
-Each task gets its own branch (`feat/<task-id>-<slug>`), uses Conventional Commits, and runs local verification before `gh pr create`. Codex and Kiro PRs are cross-reviewed, and only the Coordinator merges to `main`. Never commit `.env`, keys, keystores or Firebase files. The `security` workflow blocks them.
+Each task gets its own branch (`feat/<task-id>-<slug>`), uses Conventional Commits, and runs local verification before `gh pr create`. Codex and Kiro PRs are cross-reviewed, and only the Coordinator merges to `main`. Never commit `.env`, keys, keystores, age identities or Firebase files, and keep them in a private directory outside the checkout. `.gitignore` does not cover every secret filename (for example `*.agekey`). The `security` workflow scans tracked files only after a push and recognizes only some filenames and key formats, so treat it as a last check, not a guarantee.

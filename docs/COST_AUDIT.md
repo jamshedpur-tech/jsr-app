@@ -1,28 +1,36 @@
 # ₹0/month hosting cost audit
 
-**Audit date:** 2026-12-29. Every free-tier limit below was checked against the vendor's own pricing or documentation page on that date, and the [sources](#sources) list links each one. Every usage figure is either measured in [`docs/qa/`](qa/) or derived from a hard limit in the repository (`mem_limit`, upload size caps, retention counts, rate limits). Anything not yet measured is labelled as such.
+**Audit date:** 2026-12-29. Every free-tier limit below was checked against the vendor's own pricing or documentation page on that date, and the [sources](#sources) list links each one. Every usage figure is either measured in [`docs/qa/`](qa/), derived from a hard limit in the repository (`mem_limit`, upload size caps, retention counts, rate limits), or marked as a planning assumption. Anything not yet measured is labelled as such.
 
-**Result: the MVP hosting bill is ₹0/month.** Every line item fits inside an Always Free or free plan, with the largest measured utilization at 3.09% of the VM's RAM. The tightest ceilings are the Resend limit of 100 emails per day and the OCI idle-reclamation policy, which this audit covers in detail.
+**Result: the MVP hosting bill is ₹0/month only while aggregate usage stays inside every free tier at once.** No line item below is free at any volume. The bill stays at ₹0 under these conditions:
+
+1. **Resend:** at most 100 OTP emails per day and 3,000 per month across all users, retries included. Resend Free refuses mail beyond that rather than billing for it, so this limit costs sign-ins, not money. The per-mailbox and per-IP limits in `core-api` do not cap the total. Requests for 101 distinct mailboxes exhaust a day's quota. See [§3](#3-email-otp-resend-free-vs-sms).
+2. **R2 storage:** verified media plus up to 12 backup archives at the daily peak stay under 10 GB-month. Verified media is never deleted, so storage grows every month, and 11 retained archives limit the count of backups, not their size. Any overage is billed from the first extra GB-month. See [§2](#2-cloudflare-free--r2-free).
+3. **R2 operations:** Class A stays under 1,000,000 per month, including one operation per 8 MiB multipart part of each backup, and Class B stays under 10,000,000.
+4. **OCI:** the tenancy runs only Always Free resources, and outbound data, including the nightly backup uploads, stays under 10 TB per month. OCI budgets are soft alerts evaluated every 24 hours. They do not stop charges. See [§1](#oci-idle-reclamation-risk).
+5. **Everything else:** the GitHub repository stays public, CI stays on standard runners, and GHCR keeps container storage free.
+
+The largest measured utilization is 3.09% of the VM's RAM, summed over containers. That figure says nothing about the instance-level metrics that Oracle uses for idle reclamation.
 
 ## Line items
 
 | # | Line item | Provider and plan | Free ceiling | MVP usage | Utilization | Cost |
 |---|---|---|---|---|---:|---:|
 | 1 | Compute | OCI Always Free, `VM.Standard.A1.Flex` | 1,500 OCPU-hours + 9,000 GB-hours per month, i.e. 2 OCPU / 12 GB running 24×7 | 1 instance, 2 OCPU / 12 GB | 100% of the allotment, 0 over | ₹0 |
-| 2 | RAM inside the VM | (part of 1) | 12,288 MiB | **349.562 MiB** idle at 5,000 sockets, **379.999 MiB** highest sample (measured) | **2.84%–3.09%** | ₹0 |
+| 2 | RAM inside the VM | (part of 1) | 12,288 MiB | **349.562 MiB** idle at 5,000 sockets on one identity, **379.999 MiB** highest sample (measured, container sums only, x86-64) | **2.84%–3.09%** of VM RAM | ₹0 |
 | 3 | Block storage | OCI Always Free | 200 GB total (minimum 47 GB boot volume) | 100 GB boot volume | 50% | ₹0 |
-| 4 | Outbound data | OCI | First 10 TB/month free | API + WS traffic only. Media is served by R2. Not yet measured. | n/a | ₹0 |
+| 4 | Outbound data | OCI | First 10 TB/month free | API + WS traffic, plus about 35 backup uploads per month (one per night, two on Sundays). Media is served by R2. Not yet measured. | n/a | ₹0 under 10 TB |
 | 5 | DNS, TLS, edge rules | Cloudflare Free DNS; Caddy with ACME certificates | Free plan | 2 A records, R2 custom domain, 1 transform rule, 1 cache rule | n/a | ₹0 |
-| 6 | Object storage | Cloudflare R2 Free (Standard class) | 10 GB-month | `jsr-media` + `jsr-backups` (at most 11 archives) | See [R2](#2-cloudflare-free--r2-free) | ₹0 |
-| 7 | R2 Class A operations | R2 Free | 1,000,000/month | 1 `PutObject` per upload + about 70/month for backups | See [R2](#2-cloudflare-free--r2-free) | ₹0 |
-| 8 | R2 Class B operations | R2 Free | 10,000,000/month | 1 range `GetObject` per upload verification + 1 per backup + public reads that miss the cache | See [R2](#2-cloudflare-free--r2-free) | ₹0 |
+| 6 | Object storage | Cloudflare R2 Free (Standard class) | 10 GB-month | Cumulative verified media + up to 12 archives at the daily peak | Grows monthly. See [R2](#2-cloudflare-free--r2-free) | ₹0 while under 10 GB-month |
+| 7 | R2 Class A operations | R2 Free | 1,000,000/month | 1 `PutObject` per upload + per backup: 1 list and 1 `PutObject`, or 2 + one per 8 MiB part for archives over 8 MiB | See [R2](#2-cloudflare-free--r2-free) | ₹0 |
+| 8 | R2 Class B operations | R2 Free | 10,000,000/month | 1 range `GetObject` per upload verification + backup download check + public reads that miss the cache | See [R2](#2-cloudflare-free--r2-free) | ₹0 |
 | 9 | R2 egress | R2 | Free on every plan | All media downloads | n/a | ₹0 |
-| 10 | Email OTP | Resend Free | 3,000 emails/month, **100/day** | One email per new-device sign-in | See [Email OTP](#3-email-otp-resend-free-vs-sms) | ₹0 |
+| 10 | Email OTP | Resend Free | 3,000 emails/month, **100/day**, app-wide | One email per OTP request, including every retry | See [Email OTP](#3-email-otp-resend-free-vs-sms) | ₹0 (sign-ins fail above the cap) |
 | 11 | Push notifications | Firebase Cloud Messaging HTTP v1 | No-cost product (Spark plan) | Offline mentions, coalesced over 2 s | n/a | ₹0 |
 | 12 | Google sign-in | Google OAuth client + public signing certificates | No charge | ID token verification against cached Google certificates | n/a | ₹0 |
 | 13 | CI | GitHub Actions, public repository | Standard GitHub-hosted runners are free for public repos | proto, backend, mobile, security, release workflows | n/a | ₹0 |
 | 14 | Container registry | GitHub Container Registry | Container storage and bandwidth currently free | 4 `linux/arm64` images per release | n/a | ₹0 |
-| | **Total** | | | | | **₹0** |
+| | **Total** | | | | | **₹0 while conditions 1–5 hold** |
 
 **Not hosting, and so outside the ₹0 ceiling:** the annual `jamshedpur.tech` domain renewal, the one-time Google Play developer registration, and the Apple Developer Program fee once the Phase 2 iOS app ships.
 
@@ -34,7 +42,7 @@ Oracle's Always Free documentation grants the first 1,500 OCPU-hours and 9,000 G
 
 ### RAM headroom, measured
 
-Source: [load-report.md](qa/load-report.md), from `docker stats` on Linux x86-64 with 5,000 idle WebSocket sockets, using the tuned gateway setting (`GOMEMLIMIT=195MiB`). Caddy was not part of the measured stack.
+Source: [load-report.md](qa/load-report.md), from `docker stats` on Linux x86-64 with 5,000 idle WebSocket sockets that all used one user identity, with the tuned gateway setting (`GOMEMLIMIT=195MiB`). Caddy was not part of the measured stack.
 
 | Container | Tuned, 5,000 sockets (MiB) | Highest-sample snapshot (MiB) | `mem_limit` (MiB) |
 |---|---:|---:|---:|
@@ -57,13 +65,13 @@ Against the 12,288 MiB on the VM:
 | Original `GOMEMLIMIT=320MiB`, 5,000 sockets | 478.376 | 3.89% |
 | Every container at its hard `mem_limit`, Caddy included | 2,304 | 18.75% |
 
-The measured 350–380 MiB (349.562–379.999 MiB) against 12,288 MiB means every measured configuration uses **less than 4%** of RAM. Docker enforces each `mem_limit` as a cgroup cap, so even with every container at its cap the stack cannot exceed 18.75% (2,304 MiB). That leaves at least 9,984 MiB for the OS, Docker and page cache. The gateway RSS gate also passed: 223,731,712 bytes against a 250,000,000-byte limit, which is 89.5% of the gate.
+The measured 350–380 MiB (349.562–379.999 MiB) against 12,288 MiB means every measured configuration uses **less than 4%** of RAM in containers. Docker enforces each `mem_limit` as a cgroup cap, so even with every container at its cap the containers cannot exceed 18.75% (2,304 MiB). That leaves at least 9,984 MiB for the OS, Docker and page cache. The gateway RSS gate also passed: 223,731,712 bytes against a 250,000,000-byte limit, which is 89.5% of the gate.
 
-**Caveat.** These numbers come from x86-64 loopback runs with one user identity across all sockets. Re-measure on the A1 (see [DEPLOYMENT.md step 7.4](DEPLOYMENT.md#7-launch-the-stack)).
+**Caveat.** These numbers come from x86-64 loopback runs with one user identity across all sockets. They are container totals, not the instance memory figure that OCI reports. Re-measure on the A1 (see [DEPLOYMENT.md step 7.5](DEPLOYMENT.md#7-launch-the-stack)).
 
 ### CPU
 
-**Not yet measured.** The fan-out test delivered 472,500 timed messages in 15 s, about 31,500 deliveries per second, with a p95 of 2.689609 ms. That ran on 4 x86-64 vCPUs shared with the load generator. The A1 has 2 Arm cores, so CPU is the first resource to validate on the target.
+**Not yet measured.** The fan-out test timed 472,500 deliveries in 15 s, about 31,500 deliveries per second, to 63 receivers, with a p95 of 2.689609 ms. That ran on 4 x86-64 vCPUs shared with the load generator. The A1 has 2 Arm cores, so CPU is the first resource to validate on the target.
 
 ### Storage
 
@@ -71,7 +79,13 @@ The 100 GB boot volume holds the OS, Docker images (distroless static Go binarie
 
 ### Network
 
-OCI includes the first 10 TB of outbound data per month, about 333 GB per day or a 30.9 Mbit/s sustained average. Only API and WebSocket traffic leaves the VM. Images and other media go from R2 to the client and never cross OCI egress.
+OCI includes the first 10 TB of outbound data per month, about 333 GB per day or a 30.9 Mbit/s sustained average. Three kinds of traffic leave the VM:
+
+- API and WebSocket responses to clients. Not yet measured.
+- Backup uploads to R2. Each night uploads one archive of size D, and Sundays upload a second for `weekly/`, so about 35 × D per month. At D = 50 MB that is 1.75 GB per month.
+- Small provider calls: Resend, FCM and Google certificate fetches.
+
+Images and other media go from R2 to the client and never cross OCI egress. The backup round-trip download, media-worker's 512-byte reads and GHCR image pulls are inbound.
 
 ### OCI idle-reclamation risk
 
@@ -81,11 +95,15 @@ Oracle may reclaim an Always Free instance that is idle over 7 days. The instanc
 - network utilization is under 20%;
 - memory utilization is under 20% (applies to A1 shapes).
 
-The stack's efficiency works against it here. At 2.84%–3.09% of RAM, the memory condition is always met, and an MVP with light traffic will probably meet the CPU and network conditions too. Mitigations:
+Oracle evaluates the instance's own metrics. The container sums above leave out the OS, the Docker daemon, Caddy and whatever share of the page cache OCI counts, so they cannot establish whether the memory condition is met. After launch, read `MemoryUtilization`, `CpuUtilization` and network metrics for the instance in **OCI Monitoring** (DEPLOYMENT step 7.5). An MVP with light traffic will probably stay under the CPU and network thresholds.
 
-1. **Upgrade the tenancy to Pay As You Go.** Oracle states that Always Free resources stay free after the upgrade and that charges apply only above the Always Free limits. The reclamation clause is written for Always Free instances. Confirm the current terms before relying on this.
-2. **Guard against accidental charges.** Create a budget alert at USD 1 (DEPLOYMENT step 2) and a compartment quota that caps A1 at 2 OCPU / 12 GB, so nothing billable can be launched by mistake.
-3. Keep the nightly backups (DEPLOYMENT step 8). If the instance is ever reclaimed, recovery is the [full host loss](DEPLOYMENT.md#94-full-host-loss) procedure, with an RPO of up to 24 hours.
+Mitigations, with their limits:
+
+1. **Upgrade the tenancy to Pay As You Go.** Oracle states that Always Free resources stay free after the upgrade and that charges apply only above the Always Free limits. The reclamation clause is written for Always Free instances. Confirm the current terms before relying on this. The trade-off: an account that has not upgraded can use only Always Free resources once the trial ends, which is the strongest guarantee of a zero bill. After the upgrade, anything billable that someone creates or overuses is charged.
+2. **Get warned about charges, knowing what the warnings cannot do.**
+   - A budget alert at USD 1 (DEPLOYMENT step 2) is a soft limit. OCI evaluates budget alerts every 24 hours and sends email. It never stops a resource, so up to a day of charges can accrue before the alert arrives.
+   - A compartment quota that caps A1 at 2 OCPU / 12 GB blocks only extra A1 capacity. It does not block other shapes, block volumes beyond 200 GB, or outbound data beyond 10 TB. Each needs its own quota or a habit of checking.
+3. **Keep the nightly backups** (DEPLOYMENT step 8). If the instance is ever reclaimed, recovery is the [full host loss](DEPLOYMENT.md#94-full-host-loss) procedure, with an RPO of up to 24 hours.
 
 Do not generate synthetic load to stay above the thresholds.
 
@@ -93,36 +111,80 @@ Do not generate synthetic load to stay above the thresholds.
 
 The Cloudflare Free plan covers DNS for `jamshedpur.tech`, the R2 custom domain `media.jamshedpur.tech`, and the response-header and cache rules in DEPLOYMENT step 4.3. TLS for `api.` and `ws.` is issued by Caddy through ACME at no cost.
 
-R2's free tier applies to the **Standard** storage class only, and both buckets use Standard. R2 bills above the free tier automatically, so watch **R2 → Metrics**.
+R2's free tier applies to the **Standard** storage class only, and both buckets use Standard. R2 bills above the free tier automatically and rounds usage up to the next billing unit, so 10.1 GB-month bills as 1 GB-month of overage. Watch **R2 → Metrics**.
 
-| R2 meter | Free per month | What consumes it | Capacity inside the free tier |
-|---|---:|---|---|
-| Storage | 10 GB-month | `jsr-media`: chat images capped at 2 MiB each (the client re-encodes to WebP Q78 at a 1280 px long edge) and avatars capped at 256 KiB. `jsr-backups`: at most 11 archives (7 daily + 4 weekly). | Worst case of about 4,700 maximum-size chat images, minus 11 × the compressed dump size |
-| Class A | 1,000,000 | `PutObject` once per upload. Backups: 1 `PutObject` + 1 `ListObjectsV2` per night, 2 more on Sundays, about 70/month. CORS and lifecycle setup is one-time. | About 999,900 uploads/month, roughly 33,000 per day |
-| Class B | 10,000,000 | media-worker's 512-byte range `GetObject` per upload, the backup round-trip `GetObject`, and public reads that miss the Cloudflare cache | About 333,000 uncached reads per day |
-| Free operations | unlimited | `DeleteObject` from the orphan reaper (rows over 1 hour old), the verifier deleting spoofed files, backup pruning, and `AbortMultipartUpload` from the 1-day lifecycle rule | n/a |
-| Egress | free | Every media download through `media.jamshedpur.tech` | n/a |
+### What consumes each meter
 
-Several mechanisms keep storage flat. Spoofed uploads are deleted by the verifier: the security suite saw the row and the object removed for 14 spoof variants. Abandoned presigns are removed by the reaper, and backups are pruned only after a verified upload.
+| R2 meter | Free per month | What consumes it |
+|---|---:|---|
+| Storage | 10 GB-month, computed from each day's **peak** | `jsr-media`: every verified chat image (capped at 2 MiB, re-encoded by the client to WebP Q78 at a 1280 px long edge) and avatar (capped at 256 KiB). Nothing in the code deletes verified media. `jsr-backups`: 7 daily + 4 weekly archives retained. `backup-r2.sh` uploads before it prunes, so the daily peak holds 12 archives (7 + 4 retained plus the new upload). Any `hold/` copies from a restore (DEPLOYMENT 9.3). |
+| Class A | 1,000,000 | `PutObject` once per upload. A PUT rejected with 412 by `If-None-Match: *` also counts. Per backup publish: 1 `ListObjectsV2` for pruning, plus 1 `PutObject` if the archive is at most 8 MiB, or `CreateMultipartUpload` + 1 `UploadPart` per 8 MiB part + `CompleteMultipartUpload` if larger (AWS CLI defaults `multipart_threshold` and `multipart_chunksize` to 8 MiB). About 35 publishes per month. One-time CORS and lifecycle setup. |
+| Class B | 10,000,000 | media-worker's 512-byte range `GetObject` per upload, the backup round-trip download (a `HeadObject` plus `GetObject` calls that AWS CLI may split into 8 MiB ranges), monthly restore drills, and public reads that miss the Cloudflare cache. |
+| Free operations | unlimited | `DeleteObject` from the orphan reaper (unverified rows over 1 hour old), the verifier deleting spoofed files, backup pruning, and `AbortMultipartUpload` from the 1-day lifecycle rule. |
+| Egress | free | Every media download through `media.jamshedpur.tech`. |
 
-If a meter is exceeded, R2 rounds usage up to the next billing unit. Published rates: Standard storage at USD 0.015/GB-month for subscriptions started before 2027-01-01 (until 2027-03-15), then USD 0.0185/GB-month; Class A at USD 4.50 per million; Class B at USD 0.36 per million; egress stays free.
+Today, media does not accumulate, because nothing publishes verification jobs and the reaper deletes every upload after about an hour (DEPLOYMENT [gap 9](DEPLOYMENT.md#11-known-gaps-before-go-live)). The budget below assumes that gap is fixed, so that verified media persists.
+
+### Combined budget, with explicit assumptions
+
+None of these inputs is measured. Replace them with real values once they exist: D from the first backup (DEPLOYMENT step 8.3), U and S from `media_objects`.
+
+| Input | Planning value | Why |
+|---|---:|---|
+| U, chat uploads per day | 200 | Assumption for a small launch |
+| S, average stored image | 200 KB | Assumption. The hard cap is 2 MiB. |
+| D, encrypted compressed dump | 50 MB | Assumption. Grows with message history. |
+| Uncached public reads per upload | 30 | Assumption: 30 devices open each image with no edge cache hit |
+| Backup publishes per month | 35 | 30.4 nights + 4.35 Sundays |
+
+| Meter | Formula | Planning result | Free | Share |
+|---|---|---:|---:|---:|
+| Storage, media | 30 × U × S per month, **cumulative** | +1.2 GB every month | | |
+| Storage, backups | 12 × D at the daily peak | 0.6 GB | | |
+| Storage, total after month m | 1.2 × m + 0.6 GB | 4.2 GB at m = 3; 7.8 GB at m = 6; 10.2 GB at m = 8 | 10 GB-month | over in month 8 |
+| Class A | 30 × U + 35 × (1 + 2 + ⌈D / 8 MiB⌉) | 6,000 + 35 × 9 = **6,315** | 1,000,000 | 0.63% |
+| Class B | 30 × U × (1 + 30) + 35 × (1 + ⌈D / 8 MiB⌉) | 186,000 + 245 = **186,245** | 10,000,000 | 1.86% |
+
+At D = 50 MB, ⌈D / 8 MiB⌉ = 6 parts. The conclusions:
+
+- **Storage is the binding R2 meter**, and it is a runway, not a steady state. At this scenario's rate the free 10 GB-month runs out in about the eighth month. After that, each extra GB-month costs USD 0.0185, or USD 0.015 until 2027-03-15 for subscriptions started before 2027-01-01. At month 12 the buckets hold about 15 GB, which bills 5–6 GB-month after rounding, about USD 0.10 per month. Small, but no longer ₹0.
+- Backups alone break the free tier once 12 × D exceeds 10 GB, at a dump size of about 830 MB, regardless of media.
+- Operations have wide headroom. Class A grows by one operation per 8 MiB of archive per publish. A 1 GB archive needs 120 parts, so it adds 35 × 123 ≈ 4,300 Class A operations per month, still under 0.5% of the free amount.
+
+To stay at ₹0 for longer, set a media retention policy (for example, delete attachments of deleted messages and old avatars), lower backup retention, or move backups to another free target. Each of these is a separate task.
+
+### Overage rates
+
+Published rates: Standard storage at USD 0.015/GB-month for subscriptions started before 2027-01-01 (until 2027-03-15), then USD 0.0185/GB-month; Class A at USD 4.50 per million; Class B at USD 0.36 per million; egress stays free.
 
 ## 3. Email OTP: Resend Free vs SMS
 
-Resend Free allows **3,000 emails per month with a cap of 100 per day**. `core-api` keeps OTP volume inside that cap with four limits:
+Resend Free allows **3,000 emails per month with a cap of 100 per day** for the whole account. `core-api` limits OTP requests per mailbox and per IP:
 
 - one request per email address every 60 s;
-- per IP, a burst of 5 requests, then 1 every 30 s;
 - at most 10 codes per mailbox per day;
+- per IP, a burst of 5 requests, then 1 every 30 s;
 - 5 wrong attempts burn the code. The security suite verified this.
 
-An OTP email is only needed when signing in on a new device. Sessions continue through rotating refresh tokens.
+None of these is an app-wide cap. The per-IP limit alone allows 5 + 2,880 requests per IP per day across distinct mailboxes, so one address can trigger 100 sends in about 48 minutes. Requests for 101 distinct mailboxes in a day, from any mix of IPs, exhaust the quota. Each "resend code" is another email.
 
-The SMS alternative is common in India but costs money from the first message:
+**What happens at the cap.** Resend rejects the send, so the Free plan bills nothing. `core-api` invalidates the undelivered code and answers `503 authentication unavailable`. Every new OTP sign-in then fails until Resend's daily quota resets. Signed-in users are unaffected, because sessions continue through rotating refresh tokens. Email OTP is the only working production login until Google sign-in is wired (DEPLOYMENT gap 6), so hitting the cap locks out every new device for the rest of the day.
+
+**Login plan.** Budget emails, not sign-ins:
+
+| Planning input | Value |
+|---|---:|
+| Emails per completed sign-in, allowing for retries and typos | 1.25 (assumption) |
+| Completed sign-ins per day at the 100-email cap | 80 |
+| Completed sign-ins per month at the 3,000-email cap | 2,400, an average of 80 per day |
+
+An OTP email is needed for every new device, reinstall, cleared app data or revoked refresh family. Alert at 80 emails per day in the Resend dashboard. If launch traffic or abuse approaches the cap, the options are: wire Google sign-in in the Android shell (free, server side ready), add an app-wide daily OTP budget in `core-api` so the cap fails predictably (a code change), or move to Resend Pro at USD 20/month for 50,000 emails with no daily limit (paid).
+
+**SMS comparison.** SMS OTP is common in India but costs money from the first message:
 
 | | Resend Free email OTP | Indian SMS OTP (DLT route) |
 |---|---:|---:|
-| Per OTP | ₹0 (within 3,000/month) | ₹0.10–₹0.45 per delivered OTP |
+| Per OTP | ₹0 (within 100/day and 3,000/month) | ₹0.10–₹0.45 per delivered OTP |
 | Fixed fee | ₹0 | DLT registration about ₹5,900/year incl. GST (≈ ₹491.67/month) |
 | **3,000 OTPs/month** | **₹0** | **₹791.67–₹1,841.67/month** |
 | Onboarding | DNS records for DKIM/SPF | DLT entity, sender ID and template registration |
@@ -147,33 +209,49 @@ Firebase lists Cloud Messaging as a no-cost product on every plan, including the
 
 ### What "5,000 concurrent users" means here
 
-The measured ceiling is **5,000 concurrent WebSocket sockets**. The Android app closes its socket 5 s after `ProcessLifecycleOwner` reports the app in the background, so concurrent sockets equal the number of users with the app in the foreground right now. Registered and daily users can be many times larger. The fan-out SLO and RAM numbers above apply to concurrent sockets.
+No test has established a user ceiling. The [load report](qa/load-report.md) ran two separate scenarios, both on x86-64 loopback:
+
+| Scenario | Sockets | Identities | Measured | Not shown |
+|---|---|---|---|---|
+| Idle | 5,000 | One. The Go driver signs every token for user 1, so the gateway held 2 NATS subscriptions in total (`jsr.chan.102.msg` and `jsr.user.1.direct`). | 218,488 kB gateway RSS; 349.562 MiB containers idle; 379.999 MiB highest sample | Per-user presence keys, 5,000 direct subjects, any delivery load |
+| Fan-out | 63 timed Go receivers plus 1 k6 observer, which counted events but was not timed | Seeded test user | 7,500 events at 500 msg/s, 472,500 timed deliveries, p95 2.689609 ms | Latency with 5,000 readers (2.5 million deliveries per second), client submission, database commit and outbox relay |
+
+So 5,000 is a tested count of idle sockets on one identity, and 2.689609 ms is the p95 for 63 readers. The Android app closes its socket 5 s after `ProcessLifecycleOwner` reports the app in the background, so in production, concurrent sockets roughly equal users with the app in the foreground.
+
+Two different tests are needed on the A1:
+
+- **Reproducible ARM64 rerun (available now).** Run `tests/load/stack.sh`, `tests/load/run.sh` and `tests/load/peak.sh` on the A1 as described in the load report, before the production stack starts. It repeats the same two scenarios with the same single identity and gives ARM64 CPU, RSS and latency for those shapes only.
+- **Proposed distinct-user ceiling test (not implemented).** `tests/load/loadgen.go` hardcodes `UserID: 1`. A ceiling test needs a driver that seeds N users, signs a token per user, joins each one to the channel, and times delivery to a large reader set. Until that test exists and passes, treat every socket count above 5,000, and any user count, as unverified.
 
 ### Signals to watch
 
 | Signal | Where to read it | Measured today | Act when |
 |---|---|---:|---|
-| Concurrent sockets | gateway-ws `GET /metrics` → `gateway_active_connections` | 5,000 tested | sustained > 4,000 (80% of tested) |
-| gateway-ws memory | `docker stats` | 224.4 MiB at 5,000 sockets | > 300 MiB (78% of the 384 MiB cap) |
-| Publish → peer p95 | rerun `tests/load` | 2.689609 ms at 500 msg/s | > 20 ms (half the 40 ms SLO) |
+| Concurrent sockets | gateway-ws `GET /metrics` → `gateway_active_connections` | 5,000 idle, one identity | sustained > 4,000 (80% of tested) |
+| gateway-ws memory | `docker stats` | 224.4 MiB at 5,000 idle sockets | > 300 MiB (78% of the 384 MiB cap) |
+| Publish → peer p95 | rerun `tests/load` | 2.689609 ms, 63 receivers at 500 msg/s | > 20 ms (half the 40 ms SLO) |
 | CPU p95 | OCI Monitoring | not measured | > 70% across 2 OCPU |
+| Instance memory and network | OCI Monitoring | not measured | all three idle conditions below 20% for most of a week |
 | Slow-consumer closes (4008) | gateway-ws metrics | 1, from the deliberate test | a sustained rise |
 | PostgreSQL connections | `pg_stat_activity` | n/a | > 80 of `max_connections = 100` |
 | JetStream file store | NATS monitoring (`:8222/jsz`, internal) | 1,344 MiB reserved of 2 GB | > 80% |
-| R2 storage / Class A / Class B | Cloudflare R2 metrics | n/a | > 8 GB / > 800,000 / > 8,000,000 per month |
+| R2 storage | Cloudflare R2 metrics | n/a | > 8 GB, or a monthly growth rate that reaches 10 GB within 3 months |
+| R2 Class A / Class B | Cloudflare R2 metrics | n/a | > 800,000 / > 8,000,000 per month |
+| Backup archive size | `aws s3 ls --summarize` on `daily/` | n/a | 12 × D > 2 GB |
 | Resend volume | Resend dashboard | n/a | > 80 per day or > 2,400 per month |
 | OCI egress | OCI Monitoring | n/a | > 8 TB/month |
+| OCI spend | Billing → Budgets (24-hour soft alerts) | n/a | any alert |
 
 ### Scaling stages
 
-**Stage 0: up to 5,000 concurrent sockets (today, ₹0).** This is the measured configuration with the `GOMEMLIMIT=195MiB` gateway override from DEPLOYMENT step 6. Before launch, repeat `tests/load` on the A1 with distinct users to confirm CPU and memory on ARM64.
+**Stage 0: up to 5,000 concurrent sockets (today, ₹0 within the conditions above).** This is the tested idle configuration with the `GOMEMLIMIT=195MiB` gateway override from DEPLOYMENT step 6. Before launch, run the reproducible ARM64 rerun. It confirms the tested shapes on ARM64 but not a distinct-user ceiling.
 
-**Stage 1: 5,000 to about 8,000 sockets on the same VM (₹0).**
+**Stage 1: 5,000 to about 8,000 sockets on the same VM (₹0, unverified).**
 
-- Measured per-socket cost: (224.4 − 13.52) MiB / 5,000 = **43.2 KiB per socket**, with one shared identity. Linear extrapolation reaches the current 384 MiB gateway cap at about 8,780 sockets. Distinct users with their own presence keys and direct subjects will cost more, so re-measure first.
+- Measured per-socket cost: (224.4 − 13.52) MiB / 5,000 = **43.2 KiB per socket**, with one shared identity. Linear extrapolation reaches the current 384 MiB gateway cap at about 8,780 sockets. Distinct users with their own presence keys and direct subjects will cost more, so run the distinct-user test first.
 - RAM is not the constraint. Even with every cap at its maximum, 9,984 MiB is unallocated, so raising the `gateway-ws` `mem_limit` and `GOMEMLIMIT` in the host override costs nothing. CPU on 2 OCPU is the likely limit.
 - If Resend approaches 100 per day, wire Google sign-in into the Android shell. The server side is ready, and it moves logins off email for free.
-- If R2 storage approaches 8 GB, lower backup retention or review the media size caps before paying for storage.
+- If R2 storage approaches 8 GB, set a media retention policy or lower backup retention before paying for storage.
 
 **Stage 2: CPU-bound on 2 OCPU, or beyond about 8,000–10,000 sockets (paid).** Always Free A1 capacity is 2 OCPU per tenancy, so no free compute is left.
 
@@ -188,10 +266,12 @@ The measured ceiling is **5,000 concurrent WebSocket sockets**. The Android app 
 Checked 2026-12-29. Content was rephrased for compliance with licensing restrictions.
 
 - Oracle, [Always Free Resources](https://docs.oracle.com/en-us/iaas/Content/FreeTier/freetier_topic-Always_Free_Resources.htm): A1 allotment, 200 GB block storage, 47 GB minimum boot volume, idle-reclamation criteria, Pay As You Go upgrade terms.
+- Oracle, [Budgets overview](https://docs.oracle.com/en-us/iaas/Content/Billing/Concepts/budgetsoverview.htm): budgets are soft limits; alerts are evaluated every 24 hours and send email.
 - Oracle, [Compute pricing](https://www.oracle.com/cloud/compute/pricing/): A1 billing per OCPU-hour and GB-hour, 1 OCPU = 1 core on A1.
 - Oracle, [Networking pricing](https://www.oracle.com/cloud/networking/pricing/): first 10 TB/month of outbound data free.
-- Cloudflare, [R2 pricing](https://developers.cloudflare.com/r2/pricing/): free tier, Class A/B operation lists, free egress, 2027 storage price change.
-- Resend, [Pricing](https://resend.com/pricing): Free plan at 3,000 emails/month and 100/day; Pro at USD 20/month for 50,000.
+- Cloudflare, [R2 pricing](https://developers.cloudflare.com/r2/pricing/): free tier, storage computed from daily peaks, rounding to the next billing unit, Class A/B operation lists (including multipart operations and 412 responses), free egress, 2027 storage price change.
+- AWS, [AWS CLI S3 configuration](https://docs.aws.amazon.com/cli/latest/topic/s3-config.html): `multipart_threshold` and `multipart_chunksize` default to 8 MB.
+- Resend, [Pricing](https://resend.com/pricing): Free plan at 3,000 emails/month and 100/day; Pro at USD 20/month for 50,000 with no daily limit.
 - Firebase, [Pricing](https://firebase.google.com/pricing): Cloud Messaging listed as no-cost.
 - Firebase, [Scale FCM](https://firebase.google.com/docs/cloud-messaging/scale-fcm): 600K HTTP v1 quota tokens per minute.
 - GitHub, [Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions) and [Packages billing](https://docs.github.com/en/billing/concepts/product-billing/github-packages): free standard runners for public repos; free container registry storage and bandwidth.

@@ -1,6 +1,6 @@
 # Production deployment runbook
 
-This runbook takes jamshedpur.tech from an empty Oracle Cloud tenancy to a running production stack with nightly encrypted backups and a tested restore. Everything here stays inside free tiers. [COST_AUDIT.md](COST_AUDIT.md) has the line-by-line audit.
+This runbook takes jamshedpur.tech from an empty Oracle Cloud tenancy to a running production stack with nightly encrypted backups and a tested restore procedure. The hosting bill stays at ₹0 only while aggregate usage stays inside every free tier. [COST_AUDIT.md](COST_AUDIT.md) lists those conditions line by line. Media delivery is **not** go-live ready. [Known gaps](#11-known-gaps-before-go-live) 9 and 10 explain why.
 
 | Target | Value |
 |---|---|
@@ -11,7 +11,18 @@ This runbook takes jamshedpur.tech from an empty Oracle Cloud tenancy to a runni
 | Providers | Google OAuth (ID token verification), Resend (Email OTP), Firebase Cloud Messaging HTTP v1 |
 | Images | `linux/arm64` images on GHCR, built by `.github/workflows/release.yml` |
 
-Commands prefixed with `#` run as root on the VM, which you can get with `sudo -i`. Commands prefixed with `$` run on your workstation. Never commit anything produced in this runbook. `.env`, keys, `*.age` identities and Firebase files are gitignored and blocked by the `security` workflow.
+Commands prefixed with `#` run as root on the VM, which you can get with `sudo -i`. Commands prefixed with `$` run on your workstation.
+
+**Keep secrets out of the checkout.** Never commit anything produced in this runbook. Do not rely on the repository to catch mistakes:
+
+- `.gitignore` ignores `.env`, `*.pem`, `*.key`, `*.age`, keystores, `google-services.json` and `firebase-adminsdk*.json`. It does **not** ignore `*.agekey` or a service-account JSON saved under any other name.
+- The `security` workflow scans only files that are already tracked, and only after a push. In a public repository that is too late. Its filename rules do not cover `*.age` or `*.agekey`, and no content rule matches an age identity (`AGE-SECRET-KEY-1...`).
+
+Generate and download every secret into a private directory outside any git checkout, and keep it there until it goes into your password manager:
+
+```bash
+$ install -d -m 0700 ~/.jsr-secrets
+```
 
 ## Contents
 
@@ -29,7 +40,7 @@ Commands prefixed with `#` run as root on the VM, which you can get with `sudo -
 
 ## 1. Accounts and workstation tools
 
-Create these accounts. All of them have a free tier that covers the MVP.
+Create these accounts. Each has a free tier that covers the MVP within the usage limits in [COST_AUDIT.md](COST_AUDIT.md).
 
 - Oracle Cloud (Always Free tenancy). Note your **home region**, because Always Free compute must be created there.
 - Cloudflare (Free plan) with the `jamshedpur.tech` zone active, and R2 enabled on the account.
@@ -37,7 +48,7 @@ Create these accounts. All of them have a free tier that covers the MVP.
 - Google Cloud project for the OAuth client, and a Firebase project on the Spark plan. These can be the same project.
 - GitHub access to `jamshedpur-tech/jsr-app` for release tags.
 
-Workstation tools: `ssh`, `openssl`, `age` 1.2+, `jq`, and AWS CLI v2.
+Workstation tools: `git`, `ssh`, `openssl`, `age` 1.2+, `zstd`, `jq`, AWS CLI v2, and Docker Engine with the Compose plugin v2.24 or later. The monthly restore drill in 9.1 needs `age`, `zstd`, AWS CLI and Docker.
 
 ## 2. Create the A1 instance
 
@@ -60,15 +71,29 @@ Next, set the subnet's **Security List** or an **NSG** on the VNIC so ingress al
 
 Postgres, NATS, Valkey and the service ports are never published. They live on the Compose `jsr_internal` network, which has `internal: true`.
 
-Finally, go to **Billing → Budgets** and create a budget with an alert at the smallest amount, for example USD 1. Any charge then pages you. See [COST_AUDIT.md](COST_AUDIT.md#oci-idle-reclamation-risk) for the idle-reclamation policy.
+Finally, go to **Billing → Budgets** and create a budget with an alert at a small amount, for example USD 1. OCI budgets are soft limits. Alerts are evaluated once every 24 hours and only send email. They do not stop resources or block charges, so a charge can run for up to a day before you hear about it. See [COST_AUDIT.md](COST_AUDIT.md#oci-idle-reclamation-risk) for what budgets, quotas and the Pay As You Go upgrade can and cannot prevent.
 
 ## 3. Provision the host
+
+### 3.1 Publish the release tag
+
+The VM checks out a release tag, so publish it first. From a clean, up-to-date `main` on your workstation:
+
+```bash
+$ git tag -a v1.0.0 -m "jamshedpur.tech v1.0.0"
+$ git push origin v1.0.0
+$ gh run list --workflow release.yml --limit 1        # wait for "completed success"
+```
+
+`release.yml` builds `linux/arm64` images for the four services and pushes `ghcr.io/jamshedpur-tech/jsr-<service>:<tag>` and `:latest`. In **GitHub → Packages**, set each `jsr-*` container package to **Public** so the VM can pull it anonymously without a stored token.
+
+### 3.2 Clone and provision
 
 ```bash
 $ ssh opc@<PUBLIC_IP>
 # dnf install -y git
 # git clone https://github.com/jamshedpur-tech/jsr-app.git /opt/jsr
-# cd /opt/jsr && git checkout <release-tag>     # for example v1.0.0
+# cd /opt/jsr && git checkout v1.0.0                 # the tag from 3.1
 # infra/scripts/oci-provision.sh
 ```
 
@@ -78,7 +103,9 @@ $ ssh opc@<PUBLIC_IP>
 - installs `firewalld`, `dnf-plugins-core` and `zstd`, then opens 80/tcp, 443/tcp and 443/udp in the default zone (override with `FIREWALL_ZONE=<zone>`) and leaves your SSH rules alone;
 - installs `infra/sysctl/99-jsr-ws.conf` for WebSocket scale (`fs.file-max = 2097152`, `somaxconn = 65535`, wider ephemeral port range, 16 MiB socket buffers);
 - installs Docker CE, Buildx and the Compose plugin from the Docker RHEL repository, then prints `docker compose version`;
-- creates `/etc/jsr` (mode 0700) and installs `jsr-backup.service` plus `jsr-backup.timer` (02:15 UTC daily, `Persistent=true`). The service is skipped until `/etc/jsr/backup.env` exists.
+- creates `/etc/jsr` (mode 0700) and installs and enables `jsr-backup.service` plus `jsr-backup.timer` (02:15 UTC daily, `Persistent=true`). The service is skipped until `/etc/jsr/backup.env` exists.
+
+It does **not** install `age` or AWS CLI. Step 8.2 does.
 
 Verify the result:
 
@@ -130,7 +157,7 @@ Under **R2 → Manage R2 API tokens**, create two **Object Read & Write** tokens
 | Token | Bucket | Used by | Stored in |
 |---|---|---|---|
 | `jsr-media-rw` | `jsr-media` | media-worker | `infra/.env` (`R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`) |
-| `jsr-backups-rw` | `jsr-backups` | backup timer and restore | `/etc/jsr/backup.env` and your offline restore kit |
+| `jsr-backups-rw` | `jsr-backups` | backup timer and restore | `/etc/jsr/backup.env` and your password manager |
 
 Keeping the tokens separate means the Go containers can never read or delete backups. `r2-common.sh` comments on this design.
 
@@ -161,9 +188,10 @@ $ for b in jsr-media jsr-backups; do
   done
 $ aws --endpoint-url "$R2" s3api get-bucket-cors --bucket jsr-media
 $ rm cors.json lifecycle.json
+$ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 ```
 
-The presigned PUT signs `Content-Type`, `Content-Length` and `If-None-Match: *`. That is why `If-None-Match` must be an allowed header. Do **not** add an expiry rule to `jsr-backups`. `backup-r2.sh` prunes its own objects (7 daily, 4 weekly), and only after a verified upload.
+The presigned PUT signs `Content-Type`, `Content-Length` and `If-None-Match: *`. That is why `If-None-Match` must be an allowed header. Do **not** add an expiry rule to `jsr-backups`. `backup-r2.sh` prunes its own `daily/` and `weekly/` objects (7 daily, 4 weekly), and only after a verified upload.
 
 ## 5. Production secrets
 
@@ -181,7 +209,7 @@ Fill in each block below, then store a copy of the finished file in your passwor
 # openssl rand -hex 32     # -> POSTGRES_PASSWORD (hex is safe inside DATABASE_URL)
 ```
 
-Set `IMAGE_TAG` to the release tag you are deploying, for example `v1.0.0`. Never use `latest` in production. Leave `IMAGE_PREFIX` as is, because the override file in step 6 sets the exact image names.
+Set `IMAGE_TAG` to the release tag from 3.1, for example `v1.0.0`. Never use `latest` in production. Leave `IMAGE_PREFIX` as is, because the override file in step 6 sets the exact image names.
 
 ### 5.2 PASETO v4.public Ed25519 keypair
 
@@ -217,17 +245,25 @@ In production `core-api` rejects `dev:<email>:<name>` tokens with 401. The secur
 
 With `APP_ENV=production`, OTP responses never include `dev_otp_hint`. The security suite confirmed that the only egress during the OTP flow was `api.resend.com:443`.
 
+The Resend Free plan sends at most 100 emails per day and 3,000 per month. `core-api` limits each mailbox and each IP, but it has no app-wide cap. Requests for 101 distinct mailboxes in one day are enough to exhaust the daily quota. After that every new OTP request returns 503 until Resend's daily window resets. Existing sessions keep working through refresh tokens. See [COST_AUDIT.md §3](COST_AUDIT.md#3-email-otp-resend-free-vs-sms) for the login plan.
+
 ### 5.5 Firebase Cloud Messaging
 
 **Server (`notify-worker`):**
 
 1. In **Firebase console → Project settings → Cloud Messaging**, confirm that *Firebase Cloud Messaging API (V1)* is enabled.
-2. In **Project settings → Service accounts → Generate new private key**, download the JSON to your workstation.
-3. Convert the file to one line and paste it single-quoted into `.env`, then delete the download:
+2. In **Project settings → Service accounts → Generate new private key**, download the JSON. Move it out of your downloads folder into the private directory straight away:
 
    ```bash
-   $ printf "FCM_CREDENTIALS_JSON='%s'\n" "$(jq -c . service-account.json)"
-   $ shred -u service-account.json
+   $ mv ~/Downloads/<project-id>-*.json ~/.jsr-secrets/service-account.json
+   $ chmod 600 ~/.jsr-secrets/service-account.json
+   ```
+
+3. Convert the file to one line and paste it single-quoted into `.env`, then delete the file:
+
+   ```bash
+   $ printf "FCM_CREDENTIALS_JSON='%s'\n" "$(jq -c . ~/.jsr-secrets/service-account.json)"
+   $ shred -u ~/.jsr-secrets/service-account.json
    ```
 
 4. Set `FCM_PROJECT_ID` to the Firebase project ID. If it is unset, the worker reads `project_id` from the key. If `FCM_CREDENTIALS_JSON` is empty, the worker falls back to the log-only sender and no pushes are delivered.
@@ -275,7 +311,7 @@ services:
   media-worker:
     image: ghcr.io/jamshedpur-tech/jsr-media-worker:${IMAGE_TAG}
     environment:
-      # Public delivery URL for uploaded objects (R2 custom domain from step 4.3).
+      # Sets public_url in presign responses only. Peers still build image URLs from the app's MEDIA_BASE_URL (gap 10).
       R2_PUBLIC_BASE_URL: https://media.jamshedpur.tech
   notify-worker:
     image: ghcr.io/jamshedpur-tech/jsr-notify-worker:${IMAGE_TAG}
@@ -293,7 +329,7 @@ Define the Compose command once per shell:
 
 ## 7. Launch the stack
 
-1. **Publish images.** Push a release tag, for example `git tag v1.0.0 && git push origin v1.0.0`. `release.yml` then builds `linux/arm64` images for the four services and pushes `:<tag>` and `:latest`. In **GitHub → Packages**, set each `jsr-*` container package to **Public** so the VM can pull it anonymously without a stored token.
+1. **Confirm the release images.** The tag from 3.1 must have a successful `release.yml` run, and the four `jsr-*` packages must be public.
 
 2. **Pull and start.**
 
@@ -315,23 +351,42 @@ Define the Compose command once per shell:
    $ curl -sI https://api.jamshedpur.tech/readyz | grep -i strict-transport                  # HSTS from Caddy
    ```
 
-   Then sign in on a release build with Email OTP. Confirm that the code arrives by email and that the response carries no `dev_otp_hint`. Send a message between two devices and attach an image. The image should load from `https://media.jamshedpur.tech/...`.
+   Then sign in on a release build with Email OTP. Confirm that the code arrives by email and that the response carries no `dev_otp_hint`. Send a text message between two devices signed in as different users.
 
-4. **Record a baseline.** Run `docker stats --no-stream` and keep the output. The load report measured 349.562 MiB for the seven non-Caddy containers at 5,000 idle sockets, on x86-64. This is the first ARM64 measurement, so note it in `docs/qa/` in a follow-up PR.
+4. **Check media, and expect it to fail today.** Media has two separate milestones, and only the second one means media works:
+
+   - **Presign success.** `POST /v1/media/presign` returns 200 and R2 accepts the PUT. This proves the access token, the R2 credentials and the signed headers. It does not prove that anyone can read the image later.
+   - **Verified, durable peer read.** This is the go-live criterion. The `media_objects` row has `verified = t`, and a second device signed in as a different user loads the image from `https://media.jamshedpur.tech/<object_key>` more than one hour after the upload, after the reaper has had a chance to run.
+
+   After attaching an image, check the row on the VM:
+
+   ```bash
+   # jsr exec -T postgres psql -X -U jsr -d jsr -c \
+       "SELECT object_key, verified, created_at FROM media_objects ORDER BY created_at DESC LIMIT 5"
+   ```
+
+   With the current code the row stays `verified = f`, because no production component publishes `jsr.media.verify` ([gap 9](#11-known-gaps-before-go-live)). The reaper sweeps every 10 minutes and deletes unverified rows older than one hour, together with their R2 objects. Peer devices also request `https://api.jamshedpur.tech/<object_key>` instead of the `media.` host, and Caddy sends that path to `core-api`, which has no route for it ([gap 10](#11-known-gaps-before-go-live)). Do not launch image attachments until both gaps are fixed and this check passes.
+
+5. **Record a baseline.** Run `docker stats --no-stream` and keep the output. Also note the instance's `MemoryUtilization` and `CpuUtilization` from **OCI Console → Instance → Metrics**, because Oracle's idle-reclamation check uses instance metrics, not container totals. The load report measured 349.562 MiB for the seven non-Caddy containers at 5,000 idle sockets, on x86-64. This is the first ARM64 measurement, so note it in `docs/qa/` in a follow-up PR.
 
 ## 8. Nightly encrypted backups
 
-`infra/scripts/backup-r2.sh` streams `pg_dump -Fc` from the Postgres container through `zstd -T0 -9` and `age -r <recipient>`. It uploads the archive to `s3://jsr-backups/daily/YYYY-MM-DD.dump.zst.age`, downloads it again and compares SHA-256, and only then prunes to the newest 7 daily archives. On Sundays it also publishes `weekly/`, keeping 4. Backups cover the `jsr` database. They exclude cluster roles and R2 media objects.
+`infra/scripts/backup-r2.sh` streams `pg_dump -Fc` from the Postgres container through `zstd -T0 -9` and `age -r <recipient>`. It uploads the archive to `s3://jsr-backups/daily/YYYY-MM-DD.dump.zst.age`, downloads it again and compares SHA-256, and only then prunes to the newest 7 daily archives. On Sundays it also publishes `weekly/`, keeping 4. A run on a given UTC day overwrites that day's archive. Backups cover the `jsr` database. They exclude cluster roles and R2 media objects.
+
+Each upload leaves the VM, so it counts as OCI outbound data. AWS CLI splits archives larger than 8 MiB into 8 MiB multipart parts, and each part is an R2 Class A operation. [COST_AUDIT.md §2](COST_AUDIT.md#2-cloudflare-free--r2-free) budgets both.
 
 ### 8.1 Create the age identity offline
 
-Run this on your workstation, never on the VM:
+Run this on your workstation, never on the VM, in the private directory from the top of this runbook:
 
 ```bash
-$ age-keygen -o jsr-backup.agekey      # prints "Public key: age1..."
+$ install -d -m 0700 ~/.jsr-secrets
+$ (umask 077 && age-keygen -o ~/.jsr-secrets/jsr-backup.agekey)      # prints "Public key: age1..."
+$ chmod 600 ~/.jsr-secrets/jsr-backup.agekey
+$ ls -ld ~/.jsr-secrets ~/.jsr-secrets/jsr-backup.agekey               # drwx------ and -rw-------
 ```
 
-Store `jsr-backup.agekey` in your password manager or on offline media. Without it, no backup can be decrypted. Only the `age1...` recipient goes to the VM.
+Never create or copy the identity inside a git checkout. Neither `.gitignore` nor the `security` workflow recognizes `*.agekey` files or age identity contents. Store a copy of `jsr-backup.agekey` in your password manager or on offline media. Without it, no backup can be decrypted. Only the `age1...` recipient goes to the VM. You can print it again with `age-keygen -y ~/.jsr-secrets/jsr-backup.agekey`.
 
 ### 8.2 Install the backup tools on the VM
 
@@ -339,10 +394,10 @@ Store `jsr-backup.agekey` in your password manager or on offline media. Without 
 # dnf install -y oracle-epel-release-el9 && dnf install -y age unzip
 # curl -fsSLo /tmp/awscliv2.zip https://awscli.amazonaws.com/awscli-exe-linux-aarch64.zip
 # unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install && rm -rf /tmp/aws /tmp/awscliv2.zip
-# age --version && aws --version
+# age --version && aws --version && zstd --version
 ```
 
-If `age` is not available from EPEL, install the `linux-arm64` release binary from <https://github.com/FiloSottile/age/releases> into `/usr/local/bin`.
+If `age` is not available from EPEL, install the `linux-arm64` release binary from <https://github.com/FiloSottile/age/releases> into `/usr/local/bin`. Both `backup-r2.sh` and `restore-r2.sh` need these tools.
 
 ### 8.3 Configure and run once
 
@@ -359,7 +414,7 @@ ENV
 # journalctl -u jsr-backup.service -n 20 --no-pager
 ```
 
-A successful run logs `Verified s3://jsr-backups/daily/<date>.dump.zst.age (<sha256>  -)`. A digest mismatch exits nonzero, and the script deletes nothing.
+A successful run logs `Verified s3://jsr-backups/daily/<date>.dump.zst.age (<sha256>  -)`. A digest mismatch exits nonzero, and the script deletes nothing. Record the archive size for the R2 budget with `aws --endpoint-url "$BACKUP_ENDPOINT" s3 ls --summarize s3://jsr-backups/daily/` after sourcing the file.
 
 ### 8.4 Schedule
 
@@ -374,13 +429,13 @@ If you prefer cron, disable the timer first so backups do not run twice:
 CRON
 ```
 
-Cron uses the host time zone, which is usually UTC on OCI platform images. Check with `timedatectl`.
+Cron uses the host time zone, which is usually UTC on OCI platform images. Check with `timedatectl`. If you use cron, replace every `systemctl disable --now jsr-backup.timer` in section 9 with moving `/etc/cron.d/jsr-backup` aside.
 
 **Recovery point objective:** up to 24 hours of writes, the time since the last nightly dump.
 
 ## 9. Restore procedure
 
-`infra/scripts/restore-r2.sh <daily|weekly>/YYYY-MM-DD.dump.zst.age <new_db>` does the following:
+`infra/scripts/restore-r2.sh <daily|weekly>/YYYY-MM-DD.dump.zst.age <new_db>` runs with `set -euo pipefail` and does the following:
 
 1. downloads the archive and fully authenticates it with `age -d` and `zstd -d` before touching PostgreSQL;
 2. runs `pg_restore --list` on the result;
@@ -388,21 +443,34 @@ Cron uses the host time zone, which is usually UTC on OCI platform images. Check
 4. restores with `--exit-on-error --single-transaction`;
 5. runs `pg_amcheck --heapallindexed` and `ANALYZE`.
 
+The script exits nonzero on the first failure. A failure in step 4 or 5 still leaves the newly created `<new_db>` behind. Nothing below renames a database unless the script succeeded, and a leftover target makes the next attempt fail at step 3 until you drop it.
+
 The same scripts passed the T5.4 drill. All 5 tables (28 rows) matched by count and SHA-256 after a drop and restore. See [backup-restore-report.md](qa/backup-restore-report.md).
 
 ### 9.1 Monthly restore drill (non-destructive)
 
-Run the drill on your workstation against the local dev stack, so the age identity never touches the VM:
+Run the drill on your workstation, so the age identity never touches the VM. It uses a separate Compose project with only PostgreSQL, so it cannot touch an existing `jsr` or `jsr-dev` stack or their volumes. Prerequisites: Docker Engine with Compose v2.24+, `age`, `zstd` and AWS CLI v2.
 
 ```bash
-$ IMAGE_PREFIX=jsr-local IMAGE_TAG=dev make compose-dev-up     # see README quick start
-$ export APP_ENV=dev BACKUP_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com
-$ export AWS_DEFAULT_REGION=auto AWS_ACCESS_KEY_ID=<jsr-backups-rw key> AWS_SECRET_ACCESS_KEY=<secret>
-$ export AGE_IDENTITY_FILE=/path/to/jsr-backup.agekey
-$ infra/scripts/restore-r2.sh "daily/$(date -u +%F).dump.zst.age" jsr_drill
+$ cd jsr-app                                                        # repository root
+$ export COMPOSE_PROJECT_NAME=jsr-restore-drill                     # overrides "name: jsr" in every command below
+$ export POSTGRES_PASSWORD=$(openssl rand -hex 16)
+$ docker compose -f infra/docker-compose.yml up -d --wait postgres  # starts postgres only
+$ export BACKUP_ENDPOINT=https://<ACCOUNT_ID>.r2.cloudflarestorage.com AWS_DEFAULT_REGION=auto
+$ export AWS_ACCESS_KEY_ID=<jsr-backups-rw key> AWS_SECRET_ACCESS_KEY=<secret>
+$ export AGE_IDENTITY_FILE=~/.jsr-secrets/jsr-backup.agekey
+$ aws --endpoint-url "$BACKUP_ENDPOINT" s3 ls s3://jsr-backups/daily/    # pick the newest archive
+$ infra/scripts/restore-r2.sh daily/2026-12-28.dump.zst.age jsr_drill
 ```
 
-Expect `Verified restore into jsr_drill`. Afterwards run `make compose-dev-down` to delete the dev volumes, which include the restored production data.
+Leave `APP_ENV` unset. `restore-r2.sh` then uses the base Compose file only, and it inherits `COMPOSE_PROJECT_NAME`, so it restores into the drill container. Expect `Verified restore into jsr_drill`.
+
+Clean up in the same shell, so the project name is still set. This removes only the `jsr-restore-drill` containers, network and volumes, which hold the restored production data:
+
+```bash
+$ docker compose -f infra/docker-compose.yml down -v
+$ unset COMPOSE_PROJECT_NAME POSTGRES_PASSWORD AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AGE_IDENTITY_FILE
+```
 
 ### 9.2 Parity check
 
@@ -420,33 +488,108 @@ snapshot() {   # usage: snapshot <db>
 
 ### 9.3 Production restore (data loss or corruption on the same host)
 
+**Stop writers and backups.** Disable the timer so no backup of a broken or empty database overwrites a dated archive while you work:
+
 ```bash
-# systemctl stop jsr-backup.timer
+# systemctl disable --now jsr-backup.timer
 # jsr stop core-api gateway-ws media-worker notify-worker      # stop all writers; Postgres stays up
-# set -a; . /etc/jsr/backup.env; set +a
-# export AGE_IDENTITY_FILE=/root/jsr-backup.agekey              # copy in temporarily (scp, mode 0600)
-# day=2026-12-28                                                 # pick the archive to restore
-# /opt/jsr/infra/scripts/restore-r2.sh "daily/$day.dump.zst.age" jsr_restore
-# docker compose -f /opt/jsr/infra/docker-compose.yml exec -T postgres psql -X -U jsr -d postgres \
-    -c "ALTER DATABASE jsr RENAME TO jsr_broken_$(date -u +%Y%m%d)" \
-    -c "ALTER DATABASE jsr_restore RENAME TO jsr"
-# jsr start core-api gateway-ws media-worker notify-worker
-# shred -u "$AGE_IDENTITY_FILE"; systemctl start jsr-backup.timer
 ```
 
-Run the smoke tests from step 7. Once the application checks out, drop `jsr_broken_*`. Clients reconnect and call `POST /v1/sync`. Messages written after the restored dump are gone from the server.
+**Copy the age identity in temporarily**, from your workstation, into a root-only directory:
+
+```bash
+$ ssh opc@<PUBLIC_IP> "sudo install -d -m 0700 /root/jsr-restore && \
+    sudo sh -c 'umask 077; cat > /root/jsr-restore/jsr-backup.agekey'" < ~/.jsr-secrets/jsr-backup.agekey
+```
+
+**Create the cutover script.** It stops at the first failed command or failed SQL statement. It restores into `jsr_restore`, prints what it restored, asks you to confirm, and only then swaps the database names in one transaction. If either rename fails, PostgreSQL rolls back both.
+
+```bash
+# cat > /root/jsr-restore/cutover.sh <<'SH'
+set -euo pipefail
+key=${1:?usage: cutover.sh daily/YYYY-MM-DD.dump.zst.age}
+set -a; . /etc/jsr/backup.env; set +a
+export AGE_IDENTITY_FILE=/root/jsr-restore/jsr-backup.agekey
+sql() { docker compose -f /opt/jsr/infra/docker-compose.yml exec -T postgres psql -X -At -v ON_ERROR_STOP=1 -U jsr "$@"; }
+
+/opt/jsr/infra/scripts/restore-r2.sh "$key" jsr_restore
+
+version=$(sql -d jsr_restore -c "SELECT coalesce(max(version_id), 0) FROM goose_db_version WHERE is_applied")
+(( version > 0 )) || { echo "jsr_restore has no applied migrations; not cutting over" >&2; exit 1; }
+echo "jsr_restore: Goose version $version"
+for t in users communities channels memberships messages; do
+  printf '%-12s %s rows\n' "$t" "$(sql -d jsr_restore -c "SELECT count(*) FROM $t")"
+done
+read -rp "Type CUTOVER to replace the live jsr database: " answer
+[[ $answer == CUTOVER ]] || { echo "Aborted; jsr is unchanged" >&2; exit 1; }
+
+sql -d postgres --single-transaction \
+  -c "ALTER DATABASE jsr RENAME TO jsr_broken_$(date -u +%Y%m%d%H%M)" \
+  -c "ALTER DATABASE jsr_restore RENAME TO jsr"
+echo "Cutover complete"
+SH
+# chmod 0700 /root/jsr-restore/cutover.sh
+```
+
+**Run it** and check that it ends with `Cutover complete`:
+
+```bash
+# bash /root/jsr-restore/cutover.sh daily/2026-12-28.dump.zst.age
+```
+
+If it fails at any point, the live `jsr` database has not been renamed. Read the error, drop the partial target with `jsr exec -T postgres dropdb -U jsr --if-exists jsr_restore`, and run the script again, with an older archive if the archive itself is bad.
+
+**Restart and verify.**
+
+```bash
+# jsr start core-api gateway-ws media-worker notify-worker
+# jsr ps
+```
+
+Run the smoke tests from step 7. Clients reconnect and call `POST /v1/sync`. Messages written after the restored dump are gone from the server.
+
+**Re-enable backups only after the application checks out.** The first run overwrites today's `daily/` archive with the restored data. If you restored an older day, first copy any archive you may still need to `hold/`, a prefix that `backup-r2.sh` never writes or prunes:
+
+```bash
+# set -a; . /etc/jsr/backup.env; set +a
+# today=$(date -u +%F)
+# aws --endpoint-url "$BACKUP_ENDPOINT" s3 cp "s3://jsr-backups/daily/$today.dump.zst.age" \
+    "s3://jsr-backups/hold/$today.dump.zst.age" --only-show-errors || echo "no archive for $today"
+# systemctl enable --now jsr-backup.timer
+# systemctl start jsr-backup.service && journalctl -u jsr-backup.service -n 5 --no-pager
+# shred -u /root/jsr-restore/jsr-backup.agekey /root/jsr-restore/cutover.sh && rmdir /root/jsr-restore
+```
+
+Drop `jsr_broken_*` once you no longer need it. Delete objects under `hold/` when you are done with them, because they count against R2 storage.
 
 ### 9.4 Full host loss
 
-1. Create a new A1 instance and repeat steps 2–3.
-2. Restore `infra/.env` and `/etc/jsr/backup.env` from your password manager, and recreate `/etc/jsr/compose.override.yml` (step 6).
-3. Start only Postgres with `jsr up -d postgres`. It creates an empty `jsr` database.
-4. Restore into `jsr_restore` as in 9.3. Then drop the empty database with `docker compose -f /opt/jsr/infra/docker-compose.yml exec -T postgres dropdb -U jsr jsr` and rename `jsr_restore` to `jsr` with `ALTER DATABASE jsr_restore RENAME TO jsr`.
-5. `jsr up -d`. Update the `api` and `ws` A records if the public IP changed, then run the step 7 smoke tests.
+The new host starts with an empty database and the backup timer enabled. Keep the timer disabled until the restore succeeds, or the first 02:15 UTC run would replace that day's archive with a dump of the empty database.
+
+1. Create a new A1 instance (step 2). Run step 3.2 with the same release tag.
+2. Immediately disable backups, before `/etc/jsr/backup.env` exists:
+
+   ```bash
+   # systemctl disable --now jsr-backup.timer
+   ```
+
+3. Install `age` and AWS CLI with step 8.2. `restore-r2.sh` needs both, and provisioning does not install them.
+4. Restore `infra/.env` and `/etc/jsr/backup.env` (both mode 0600) from your password manager, and recreate `/etc/jsr/compose.override.yml` and the `jsr` function (step 6).
+5. Start only PostgreSQL. It creates an empty `jsr` database:
+
+   ```bash
+   # jsr up -d --wait postgres
+   ```
+
+6. Follow 9.3 from **Copy the age identity in** through **Run it**. The script renames the empty database to `jsr_broken_<timestamp>`, which you can drop after step 8.
+7. Start the stack with `jsr up -d`. Update the `api` and `ws` A records if the public IP changed, then run the step 7 smoke tests.
+8. Re-enable backups and remove the identity as in the last block of 9.3.
 
 R2 media needs no restore. It lives in Cloudflare and does not depend on the VM.
 
 ## 10. Upgrades and rollback
+
+Publish the new tag first (3.1), then:
 
 ```bash
 # systemctl start jsr-backup.service                    # fresh verified backup first
@@ -466,10 +609,12 @@ These are open items found while writing this runbook. Each one needs its own ta
 | # | Gap | Effect | Workaround in this runbook |
 |---|---|---|---|
 | 1 | `release.yml` publishes `ghcr.io/jamshedpur-tech/jsr-<service>`, but `docker-compose.yml` expects `${IMAGE_PREFIX}/<service>` (default `ghcr.io/jamshedpur-tech/jsr-app/<service>`). | `IMAGE_PREFIX` alone cannot point at release images. | Explicit `image:` per service in the override (step 6). |
-| 2 | `docker-compose.yml` does not pass `R2_PUBLIC_BASE_URL` to media-worker. | Media URLs fall back to the private S3 endpoint and anonymous reads fail. | Set in the override (step 6). |
+| 2 | `docker-compose.yml` does not pass `R2_PUBLIC_BASE_URL` to media-worker. | The `public_url` in presign responses points at the private S3 endpoint. | Set in the override (step 6). This does not fix peer delivery (gap 10). |
 | 3 | `gateway-ws` `GOMEMLIMIT=320MiB` in Compose measured 280,920 kB RSS at 5,000 sockets, above the 250 MB gate. | RSS gate fails. | `GOMEMLIMIT: 195MiB` in the override, the value that passed. |
 | 4 | The Caddyfile proxies every path on `ws.jamshedpur.tech`, including gateway `GET /metrics`. | Connection and subscription counters are public. | None. Block `/metrics` in Caddy in a follow-up. |
 | 5 | `release.yml` has no step that supplies `google-services.json`. | CI-built AAB/APK ship with push disabled. | Build the Play release locally with the file in place (5.5). |
-| 6 | The Android shell does not yet pass `onGoogleSignInRequested` to `JsrApp`. | Email OTP is the only working production login. The server side of Google sign-in is ready. | None needed for launch. |
-| 7 | Load, chaos, security and backup runs were on x86-64 loopback. Device benchmarks (TTID, jank, optimistic send) were never run. | ARM64 capacity and client SLOs are unverified. | Repeat `tests/load` on the A1 before opening DNS. Run `mobile/benchmark` on a device. |
+| 6 | The Android shell does not yet pass `onGoogleSignInRequested` to `JsrApp`. | Email OTP is the only working production login, so the Resend Free daily cap of 100 emails limits new sign-ins for everyone. The server side of Google sign-in is ready. | None. Wire Google sign-in before expecting more than about 100 OTP emails per day. |
+| 7 | Load, chaos and backup runs used local x86-64 Docker stacks, and the security regression run used linux/amd64. The idle test held 5,000 sockets on **one** user identity (user 1). The latency test timed 63 receivers plus one untimed k6 observer. Device benchmarks for TTID and scroll jank were never run, and no optimistic-send benchmark exists. | ARM64 capacity, distinct-user cost, many-reader latency and client SLOs are unverified. | Rerun `tests/load` unchanged on the A1 before opening DNS. A distinct-user test needs driver changes first ([COST_AUDIT.md](COST_AUDIT.md#what-5000-concurrent-users-means-here)). Run `mobile/benchmark` on a device. |
 | 8 | Security findings F3 (avatar key not tied to a verified object), F5 (access tokens survive family revocation for up to 15 minutes) and F6 (signature-only MIME check) are open. | Low or informational risk. | F6 is mitigated by the isolated `media.` origin and `nosniff` (4.3). |
+| 9 | Nothing in production publishes `jsr.media.verify`. media-worker only consumes it. The T5.4 integration drill published verification jobs to JetStream itself. | Uploaded objects never become `verified`. The reaper deletes the row and the R2 object about one hour after the presign, so attachments in sent messages point at deleted objects. | None. **Go-live blocker for media.** Add a publisher, then pass the check in step 7.4. |
+| 10 | The release app sets `MEDIA_BASE_URL` to `https://api.jamshedpur.tech` (`mobile/androidApp/build.gradle.kts`). `core-api` leaves `url` empty in outgoing attachments, so `UiMappers.kt` builds `https://api.jamshedpur.tech/<object_key>`. Caddy routes that path to `core-api`, which has no object route. | Peers cannot load images even when the object exists and is verified. | None in configuration. **Go-live blocker for media.** Needs a client or server change so peers read from `media.jamshedpur.tech`. |
