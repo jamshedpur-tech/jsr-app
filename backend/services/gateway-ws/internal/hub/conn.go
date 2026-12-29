@@ -237,6 +237,10 @@ func (c *conn) read(ctx context.Context) {
 			c.enqueue(encode(&pb.ServerFrame{Payload: &pb.ServerFrame_Pong{Pong: pong}}))
 		case *pb.ClientFrame_Subscribe:
 			status = c.replaceChannels(ctx, p.Subscribe.ChannelIds)
+		case *pb.ClientFrame_SubscribeMap:
+			status = c.subscribeMap(p.SubscribeMap.Region)
+		case *pb.ClientFrame_UnsubscribeMap:
+			status = c.unsubscribeMap(p.UnsubscribeMap.Region)
 		case *pb.ClientFrame_Typing:
 			id := p.Typing.ChannelId
 			if _, ok := c.subjects[natsub.ChannelMsg(id)]; !ok {
