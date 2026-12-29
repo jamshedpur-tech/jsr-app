@@ -170,7 +170,11 @@ private fun Workspace(
     val radar = container.mapRadarStore
     val tileSource = remember(tileBaseUrl) {
         tileBaseUrl.takeIf { it.isNotBlank() }?.let {
-            if ("{z}" in it) RasterTileSource(baseUrl = "", urlTemplate = it) else RasterTileSource(it)
+            if ("{z}" in it) {
+                RasterTileSource(baseUrl = it.substringBefore("/{z}"), urlTemplate = it)
+            } else {
+                RasterTileSource(it)
+            }
         }
     }
     val currentRegisterBack by rememberUpdatedState(registerBack)
