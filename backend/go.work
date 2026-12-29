@@ -7,4 +7,5 @@ use (
 	./services/gateway-ws
 	./services/media-worker
 	./services/notify-worker
+	./tests/integration
 )
