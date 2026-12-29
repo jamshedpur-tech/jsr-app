@@ -1,58 +1,142 @@
 package tech.jamshedpur.app.ui.auth
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.input.*
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.*
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.*
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import tech.jamshedpur.app.ui.theme.*
+import tech.jamshedpur.app.ui.theme.JsrIcons
+import tech.jamshedpur.app.ui.theme.Lg
+import tech.jamshedpur.app.ui.theme.MessageBody
+import tech.jamshedpur.app.ui.theme.MinTouchTarget
+import tech.jamshedpur.app.ui.theme.MoltenAmber
+import tech.jamshedpur.app.ui.theme.OledIconButton
+import tech.jamshedpur.app.ui.theme.OledPrimaryButton
+import tech.jamshedpur.app.ui.theme.OtpCellShape
+import tech.jamshedpur.app.ui.theme.ScreenTitle
+import tech.jamshedpur.app.ui.theme.Sm
+import tech.jamshedpur.app.ui.theme.SubtitleText
+import tech.jamshedpur.app.ui.theme.SupportingText
+import tech.jamshedpur.app.ui.theme.SurfaceSlate
+import tech.jamshedpur.app.ui.theme.TextMuted
+import tech.jamshedpur.app.ui.theme.TextPrimary
+import tech.jamshedpur.app.ui.theme.TextSecondary
+import tech.jamshedpur.app.ui.theme.Xl
+import tech.jamshedpur.app.ui.theme.Xs
 import kotlin.time.TimeSource
 
+private const val CodeLength = 6
+private fun String.isCompleteCode() = length == CodeLength && all { it in '0'..'9' }
+
+private val DigitStyle = ScreenTitle.copy(
+    fontSize = 24.sp,
+    lineHeight = 1.25.em,
+    fontWeight = FontWeight.SemiBold,
+    fontFeatureSettings = "tnum",
+)
+private val TabularSupporting = SupportingText.copy(fontFeatureSettings = "tnum")
+
 @Composable
-fun OtpVerificationSheet(state: AuthUiState, onAction: (AuthAction) -> Unit) = AuthPage {
-    Text("Check your email", style = ScreenTitle, color = TextPrimary)
-    OledCard(Modifier.fillMaxWidth()) {
-        Text("Enter the six-digit code sent to", color = TextSecondary)
-        Text(state.email, style = MessageAuthor, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (!state.devOtpHint.isNullOrBlank()) {
-            Text(
-                "Dev OTP • ${state.devOtpHint}",
-                Modifier.padding(top = Md).background(ElectricCyanGlow, BubbleShape).padding(Md),
-                color = ElectricCyan, style = TimestampMono,
-            )
-        }
+fun OtpVerificationSheet(state: AuthUiState, onAction: (AuthAction) -> Unit) {
+    val ready = !state.busy && state.otp.isCompleteCode()
+    val verify = { if (ready) onAction(AuthAction.Verify) }
+    AuthScaffold(
+        bottomBar = {
+            AuthBottomBar {
+                OledPrimaryButton("Verify", verify, Modifier.fillMaxWidth(), enabled = ready)
+            }
+        },
+    ) {
+        // The 48dp target is pulled left so the arrow glyph lines up with the 24dp margin.
+        OledIconButton(
+            JsrIcons.ArrowBack, "Change email", { onAction(AuthAction.ChangeEmail) },
+            Modifier.offset(x = (-12).dp, y = (-12).dp), enabled = !state.busy, tint = TextPrimary,
+        )
+        Spacer(Modifier.height(Lg))
+        AuthHeading("Check your email")
+        SentTo(state.email, enabled = !state.busy) { onAction(AuthAction.ChangeEmail) }
         Spacer(Modifier.height(Xl))
-        val ready = !state.busy && state.otp.length == 6 && state.otp.all { it in '0'..'9' }
-        val verify = { if (ready) onAction(AuthAction.Verify) }
         key(state.email, state.otpRequestId) {
-            DigitField(state.otp, !state.busy, verify) { onAction(AuthAction.OtpChanged(it)) }
+            DigitField(state.otp, !state.busy, verify) { code ->
+                onAction(AuthAction.OtpChanged(code))
+                // Submit as soon as the sixth digit lands, whether typed or pasted.
+                if (!state.busy && code.isCompleteCode()) onAction(AuthAction.Verify)
+            }
         }
         AuthError(state.error)
+        Spacer(Modifier.height(Sm))
         ResendTimer(state) { onAction(AuthAction.Resend) }
-        OledPrimaryButton("Verify & Enter", verify, Modifier.fillMaxWidth(), enabled = ready)
+        if (!state.devOtpHint.isNullOrBlank()) {
+            Text(
+                "Dev code: ${state.devOtpHint}", Modifier.padding(top = Xs),
+                style = TabularSupporting, color = TextMuted,
+            )
+        }
     }
-    TextButton(
-        onClick = { onAction(AuthAction.ChangeEmail) }, enabled = !state.busy,
-        modifier = Modifier.heightIn(min = MinTouchTarget),
-    ) { Text("Change email") }
+}
+
+// Separate items wrap cleanly on narrow screens and keep the address readable as its own node.
+@Composable
+private fun SentTo(email: String, enabled: Boolean, change: () -> Unit) {
+    val line = Modifier.heightIn(min = MinTouchTarget).wrapContentHeight(Alignment.CenterVertically)
+    FlowRow(Modifier.fillMaxWidth()) {
+        Text("Code sent to", line.padding(end = Xs), style = SubtitleText, color = TextSecondary, maxLines = 1)
+        Text(email, line, style = SubtitleText, color = TextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text("·", line.padding(horizontal = 6.dp), style = SubtitleText, color = TextMuted, maxLines = 1)
+        Text(
+            "Change",
+            Modifier.heightIn(min = MinTouchTarget)
+                .clickable(enabled = enabled, onClickLabel = "Change email", role = Role.Button, onClick = change)
+                .wrapContentHeight(Alignment.CenterVertically),
+            style = SubtitleText.copy(fontWeight = FontWeight.Medium), color = MoltenAmber, maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -66,13 +150,23 @@ private fun ResendTimer(state: AuthUiState, resend: () -> Unit) {
             if (remaining > 0) delay((remaining - 1) % 1000 + 1)
         } while (value > 0)
     }
-    TextButton(
-        onClick = resend, enabled = !state.busy && seconds == 0,
-        modifier = Modifier.fillMaxWidth().heightIn(min = MinTouchTarget),
-    ) {
-        if (seconds > 0) Text("Resend in ${seconds}s", color = TextSecondary, style = TimestampMono)
-        else Text("Resend code")
-    }
+    val canResend = !state.busy && seconds == 0
+    Text(
+        buildAnnotatedString {
+            append("Didn't receive a code? ")
+            if (seconds > 0) {
+                append("Resend in ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}")
+            } else {
+                withStyle(SpanStyle(color = if (canResend) TextPrimary else TextMuted, fontWeight = FontWeight.Medium)) {
+                    append("Resend code")
+                }
+            }
+        },
+        Modifier.heightIn(min = MinTouchTarget)
+            .clickable(enabled = canResend, role = Role.Button, onClick = resend)
+            .wrapContentHeight(Alignment.CenterVertically),
+        style = TabularSupporting, color = TextMuted,
+    )
 }
 
 // One native editing target keeps paste, deletion and accessibility independent of cell width.
@@ -98,8 +192,8 @@ private fun DigitField(code: String, enabled: Boolean, verify: () -> Unit, updat
                 val range = changes.getRange(0)
                 asCharSequence().subSequence(range.min, range.max).filter { it in '0'..'9' }
             } else ""
-            val digits = if (inserted.length == 6) inserted else asCharSequence().filter { it in '0'..'9' }
-            if (digits.length > 6) revertAllChanges()
+            val digits = if (inserted.length == CodeLength) inserted else asCharSequence().filter { it in '0'..'9' }
+            if (digits.length > CodeLength) revertAllChanges()
             else {
                 if (digits.toString() != asCharSequence().toString()) replace(0, length, digits)
                 placeCursorAtEnd()
@@ -116,30 +210,26 @@ private fun DigitField(code: String, enabled: Boolean, verify: () -> Unit, updat
             Box(contentAlignment = Alignment.CenterStart) {
                 val digits = editor.text
                 Row(
-                    Modifier.fillMaxWidth().clearAndSetSemantics {},
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    Modifier.widthIn(max = 376.dp).fillMaxWidth().clearAndSetSemantics {},
+                    horizontalArrangement = Arrangement.spacedBy(Sm),
                 ) {
-                    repeat(6) { index ->
-                        val active = focused && index == editor.selection.end.coerceAtMost(5)
-                        val border = when {
-                            active -> MoltenAmber
-                            index < digits.length -> TextMuted
-                            else -> HairlineBorder
-                        }
-                        val glow = if (active) Modifier.shadow(
-                            8.dp, BubbleShape, ambientColor = MoltenAmber, spotColor = MoltenAmber,
-                        ) else Modifier
+                    repeat(CodeLength) { index ->
+                        val active = focused && index == editor.selection.end.coerceAtMost(CodeLength - 1)
                         Box(
-                            Modifier.weight(1f).heightIn(min = 60.dp).then(glow)
-                                .background(if (active) SurfaceHover else SurfaceObsidian, BubbleShape)
-                                .border(if (active) 2.dp else 1.dp, border, BubbleShape),
+                            Modifier.weight(1f).heightIn(min = 56.dp).clip(OtpCellShape).background(SurfaceSlate),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 digits.getOrNull(index)?.toString().orEmpty(),
-                                style = ScreenTitle, fontFamily = FontFamily.Monospace, color = TextPrimary,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = DigitStyle, color = TextPrimary,
+                                maxLines = 1, overflow = TextOverflow.Clip,
                             )
+                            if (active) {
+                                Box(
+                                    Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp)
+                                        .background(MoltenAmber),
+                                )
+                            }
                         }
                     }
                 }

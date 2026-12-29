@@ -105,6 +105,9 @@ object JsrIcons {
     val Search by icon("Search", "M10.5 3A7.5 7.5 0 1 1 10.5 18A7.5 7.5 0 1 1 10.5 3ZM16 16L21 21")
     val ChevronRight by icon("ChevronRight", "M9 5L16 12L9 19", mirror = true)
     val ArrowDown by icon("ArrowDown", "M12 3V21M5 14L12 21L19 14")
+    val ArrowUp by icon("ArrowUp", "M12 21V3M5 10L12 3L19 10")
+    val ArrowBack by icon("ArrowBack", "M20 12H4M11 5L4 12L11 19", mirror = true)
+    val Clock by icon("Clock", DIAL + "M12 7V12L15 14")
 
     val SparkBolt by icon(
         "SparkBolt",

@@ -2,7 +2,6 @@ package tech.jamshedpur.app.ui.theme
 
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -11,22 +10,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -37,12 +42,13 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -106,10 +112,11 @@ fun OledPillBadge(
     }
 }
 
-private val avatarBrush = Brush.linearGradient(listOf(MoltenAmber, WarningGold))
-private val buttonBrush = Brush.horizontalGradient(listOf(MoltenAmber, Color(0xFFFFB15A)))
-
-/** Supply a localized description including presence when the avatar stands alone. */
+/**
+ * Rounded-square avatar on a muted tint chosen from [seedKey]. Pass a stable id (for example
+ * the user id) as [seedKey] so two people with the same initials can get different tints.
+ * Supply a localized description including presence when the avatar stands alone.
+ */
 @Composable
 fun OledAvatar(
     initials: String,
@@ -117,28 +124,46 @@ fun OledAvatar(
     online: Boolean = false,
     size: Dp = 40.dp,
     description: String? = null,
+    seedKey: String = initials,
+    cutoutColor: Color = CanvasBlack,
 ) {
-    val ring = if (online) {
-        Modifier.border(2.dp, LocalJsrColors.current.online, CircleShape).padding(Xs)
-    } else {
-        Modifier
-    }
+    val label = initials.trim().ifEmpty { "?" }
+    val maxFont = (size.value * 0.4f).coerceIn(8f, 24f).sp
     Box(
         modifier.size(size).clearAndSetSemantics {
             if (description != null) contentDescription = description
-        }.then(ring).background(avatarBrush, CircleShape).padding(Xs),
-        contentAlignment = Alignment.Center,
+        },
     ) {
-        Text(
-            text = initials.trim().ifEmpty { "?" },
-            color = CanvasBlack,
-            style = MessageAuthor,
-            autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = 16.sp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Box(
+            Modifier.matchParentSize()
+                .background(avatarTintFor(seedKey.trim().ifEmpty { label }), AvatarShape)
+                .padding(size * 0.14f),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                color = TextPrimary,
+                style = MessageAuthor,
+                autoSize = TextAutoSize.StepBased(minFontSize = 6.sp, maxFontSize = maxFont),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (online) {
+            // The ring of cutoutColor separates the dot from the tint and the background behind it.
+            val dot = if (size <= 32.dp) 8.dp else 10.dp
+            Box(
+                Modifier.align(Alignment.BottomEnd)
+                    .size(dot + PresenceCutout * 2)
+                    .background(cutoutColor, CircleShape)
+                    .padding(PresenceCutout)
+                    .background(LocalJsrColors.current.online, CircleShape),
+            )
+        }
     }
 }
+
+private val PresenceCutout = 2.dp
 
 /** Replaces the content with a skeleton. Progress invalidates drawing only. */
 @Composable
@@ -167,6 +192,7 @@ fun Modifier.OledShimmerModifier(shape: Shape = BubbleShape): Modifier {
     }
 }
 
+/** Flat amber call to action. Disabled buttons switch to a neutral slate fill. */
 @Composable
 fun OledPrimaryButton(
     label: String,
@@ -174,39 +200,164 @@ fun OledPrimaryButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val interactions = remember { MutableInteractionSource() }
-    val pressed by interactions.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.97f else 1f,
-        animationSpec = tween(100),
-        label = "Button press",
-    )
+    val content = if (enabled) CanvasBlack else TextMuted
     Box(
-        modifier.sizeIn(minWidth = MinTouchTarget, minHeight = MinTouchTarget)
+        modifier.sizeIn(minWidth = MinTouchTarget, minHeight = ButtonHeight)
+            .clip(ButtonShape)
+            .background(if (enabled) MoltenAmber else SurfaceHover)
             .clickable(
-                interactionSource = interactions,
-                indication = null,
+                interactionSource = null,
+                indication = ripple(color = content),
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,
             )
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-                alpha = if (enabled) 1f else 0.45f
-            }
-            .background(buttonBrush, CardShape)
-            .padding(horizontal = Lg, vertical = Sm),
+            .padding(horizontal = Lg, vertical = Md),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             style = ButtonLabel,
-            color = CanvasBlack,
+            color = content,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+/** Quiet outlined action that sits below a primary button. */
+@Composable
+fun OledSecondaryButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leading: (@Composable () -> Unit)? = null,
+) {
+    val content = if (enabled) TextPrimary else TextMuted
+    Row(
+        modifier.sizeIn(minWidth = MinTouchTarget, minHeight = ButtonHeight)
+            .clip(ButtonShape)
+            .border(1.dp, HairlineBorder, ButtonShape)
+            .clickable(
+                interactionSource = null,
+                indication = ripple(color = TextPrimary),
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = Lg, vertical = Md),
+        horizontalArrangement = Arrangement.spacedBy(Md, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        leading?.invoke()
+        Text(
+            text = label,
+            style = SecondaryButtonLabel,
+            color = content,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+val ButtonHeight = 50.dp
+private val SecondaryButtonLabel = ButtonLabel.copy(fontWeight = FontWeight.Medium)
+val TextFieldHeight = 52.dp
+
+/**
+ * Filled single-surface input. There is no border at rest; focus adds a 1.5dp
+ * [TextSecondary] outline and errors a [DangerCoral] one. The label, prefix and helper
+ * are drawn inside the field's decoration so they share its semantics node, and a tap
+ * on the label focuses the input.
+ */
+@Composable
+fun JsrTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String? = null,
+    enabled: Boolean = true,
+    isError: Boolean = false,
+    prefix: String? = null,
+    leadingIcon: ImageVector? = null,
+    supportingText: String? = null,
+    counterText: String? = null,
+    singleLine: Boolean = true,
+    maxLines: Int = if (singleLine) 1 else 6,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    containerColor: Color = SurfaceSlate,
+) {
+    val interactions = remember { MutableInteractionSource() }
+    val focused by interactions.collectIsFocusedAsState()
+    val textStyle = MessageBody.copy(color = if (enabled) TextPrimary else TextSecondary)
+    val outline = when {
+        isError -> Modifier.border(1.5.dp, DangerCoral, InputShape)
+        focused -> Modifier.border(1.5.dp, TextSecondary, InputShape)
+        else -> Modifier
+    }
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        textStyle = textStyle,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        singleLine = singleLine,
+        maxLines = maxLines,
+        interactionSource = interactions,
+        cursorBrush = SolidColor(MoltenAmber),
+        decorationBox = { input ->
+            Column(Modifier.fillMaxWidth()) {
+                if (label != null) {
+                    Text(
+                        label, Modifier.padding(bottom = Sm),
+                        style = SupportingText, color = if (isError) DangerCoral else TextSecondary,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = TextFieldHeight)
+                        .background(containerColor, InputShape).then(outline)
+                        .padding(horizontal = Lg, vertical = Md),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (leadingIcon != null) {
+                        Icon(leadingIcon, null, Modifier.padding(end = Md).size(20.dp), tint = TextMuted)
+                    }
+                    if (prefix != null) {
+                        Text(prefix, Modifier.padding(end = 2.dp), style = textStyle, color = TextMuted, maxLines = 1)
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (value.isEmpty() && placeholder != null) {
+                            Text(
+                                placeholder, style = textStyle, color = TextMuted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        input()
+                    }
+                }
+                if (supportingText != null || counterText != null) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Sm),
+                    ) {
+                        Text(
+                            supportingText.orEmpty(), Modifier.weight(1f),
+                            style = TimestampMono, color = if (isError) DangerCoral else TextMuted,
+                        )
+                        if (counterText != null) {
+                            Text(counterText, style = TimestampMono, color = TextMuted, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable
