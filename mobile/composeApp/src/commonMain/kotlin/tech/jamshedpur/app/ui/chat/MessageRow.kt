@@ -3,7 +3,6 @@ package tech.jamshedpur.app.ui.chat
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -29,13 +28,23 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import tech.jamshedpur.app.ui.theme.*
 
+private val AvatarSize = 36.dp
 private val ReplyThreshold = 60.dp
 
 @Composable
@@ -93,6 +102,21 @@ fun MessageRow(
                 }
             }
         }
+        .semantics {
+            if (message.isOwnMessage && message.status == MessageSendStatus.SENT) {
+                contentDescription = "Sent"
+            }
+            customActions = buildList {
+                if (canReply) add(CustomAccessibilityAction("Reply") {
+                    actions.onReply(message)
+                    true
+                })
+                if (message.body.isNotEmpty()) add(CustomAccessibilityAction("Copy") {
+                    actions.onCopy(message.body)
+                    true
+                })
+            }
+        }
         .combinedClickable(
             onClickLabel = "Message actions",
             onLongClick = { showActions = true },
@@ -115,15 +139,15 @@ fun MessageRow(
                 tint = MoltenAmber,
             )
         }
+        val spacing = if (isGroupedWithPrevious) Modifier.padding(vertical = 2.dp)
+        else Modifier.heightIn(min = MinTouchTarget).padding(top = Md, bottom = Xs)
         Row(
             Modifier.fillMaxWidth().then(gestures).absoluteOffset { IntOffset(drag.value.roundToInt(), 0) }
-                .heightIn(min = MinTouchTarget)
-                .padding(start = Md, end = Md, top = if (isGroupedWithPrevious) Xs else Md, bottom = Xs),
+                .then(spacing).padding(horizontal = Md),
             horizontalArrangement = Arrangement.spacedBy(Md),
-            verticalAlignment = if (isGroupedWithPrevious) Alignment.CenterVertically else Alignment.Top,
         ) {
-            if (isGroupedWithPrevious) Spacer(Modifier.width(40.dp))
-            else OledAvatar(message.authorInitials)
+            if (isGroupedWithPrevious) Spacer(Modifier.width(AvatarSize))
+            else OledAvatar(message.authorInitials, size = AvatarSize, seedKey = message.authorId.toString())
             Column(Modifier.weight(1f)) {
                 if (!isGroupedWithPrevious) AuthorHeader(message)
                 if (message.isDeleted) {
@@ -143,27 +167,23 @@ fun MessageRow(
 @Composable
 private fun AuthorHeader(message: ChatMessageUi) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Sm)) {
-        ChatLabel(message.authorDisplayName, Modifier.weight(1f), TextPrimary, MessageAuthor)
-        ChatLabel(message.timestampLabel, Modifier.widthIn(max = 112.dp), style = TimestampMono)
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(Xs), verticalArrangement = Arrangement.spacedBy(Xs)) {
-        ChatLabel("@${message.authorHandle.removePrefix("@")}", Modifier.padding(vertical = Xs))
-        val mask = message.verifiedBadgeMask
-        if (mask and 1 != 0) OledPillBadge("Local", BadgeKind.Local)
-        if (mask and 2 != 0) OledPillBadge("College", BadgeKind.College)
-        if (mask and 4 != 0) OledPillBadge("Dev", BadgeKind.Dev)
+        ChatLabel(message.authorDisplayName, Modifier.weight(1f, fill = false), TextPrimary, MessageAuthor)
+        if (message.verifiedBadgeMask != 0) {
+            Icon(JsrIcons.VerifiedBadge, "Verified", Modifier.size(14.dp), tint = TextSecondary)
+        }
+        ChatLabel(message.timestampLabel, Modifier.widthIn(max = 112.dp), TextMuted, TimestampMono)
     }
 }
 
 @Composable
 internal fun ReplySnippet(author: String, preview: String, modifier: Modifier = Modifier) {
-    Column(
-        modifier.fillMaxWidth().background(SurfaceSlate, BubbleShape).drawBehind {
-            drawRect(MoltenAmber, size = Size(3.dp.toPx(), size.height))
-        }.padding(horizontal = Md, vertical = Xs),
+    Row(
+        modifier.fillMaxWidth().drawBehind {
+            drawRect(HairlineBorder, size = Size(2.dp.toPx(), size.height))
+        }.padding(start = Sm),
     ) {
-        ChatLabel(author, color = MoltenAmber)
-        ChatLabel(preview.ifBlank { "Attachment" })
+        ChatLabel(author, Modifier.widthIn(max = 160.dp), style = TimestampMono)
+        ChatLabel(" · ${preview.ifBlank { "Attachment" }}", Modifier.weight(1f), style = TimestampMono)
     }
 }
 
@@ -181,33 +201,31 @@ private fun MessageContent(
     val status = message.status.takeIf { message.isOwnMessage }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom) {
         Column(Modifier.weight(1f)) {
-            if (message.body.isNotEmpty()) {
-                Text(
-                    message.body,
-                    style = MessageBody,
-                    color = if (status == MessageSendStatus.PENDING) TextPrimary.copy(alpha = 0.72f) else TextPrimary,
-                )
+            if (message.body.isNotEmpty() || message.isEdited) {
+                if (message.isEdited) {
+                    Text(
+                        buildAnnotatedString {
+                            append(message.body)
+                            withStyle(SpanStyle(color = TextMuted, fontSize = 12.sp)) { append(" (edited)") }
+                        },
+                        style = MessageBody, color = TextPrimary,
+                    )
+                } else {
+                    Text(message.body, style = MessageBody, color = TextPrimary)
+                }
             }
             if (message.attachments.isNotEmpty()) attachmentSlot(message.attachments)
-            if (message.isEdited) ChatLabel("(edited)")
         }
-        when (status) {
-            MessageSendStatus.PENDING -> Icon(JsrIcons.ClockPending, "Pending", Modifier.size(Lg), TextSecondary)
-            MessageSendStatus.SENT -> Icon(JsrIcons.DoubleCheck, "Sent", Modifier.size(Lg), SuccessEmerald)
-            MessageSendStatus.FAILED, null -> Unit
+        if (status == MessageSendStatus.PENDING) {
+            Icon(JsrIcons.Clock, "Pending", Modifier.size(12.dp), tint = TextMuted)
         }
     }
     if (status == MessageSendStatus.FAILED) {
         Box(
-            Modifier.clip(PillShape).clickable { actions.onRetry(message) }
-                .heightIn(min = MinTouchTarget).padding(vertical = Sm),
-            contentAlignment = Alignment.Center,
+            Modifier.clickable(role = Role.Button) { actions.onRetry(message) }.heightIn(min = MinTouchTarget),
+            contentAlignment = Alignment.CenterStart,
         ) {
-            ChatLabel(
-                "Failed • Tap to retry",
-                Modifier.background(DangerCoral.copy(alpha = 0.15f), PillShape).padding(Sm),
-                DangerCoral,
-            )
+            ChatLabel("Not sent · Tap to retry", color = DangerCoral)
         }
     }
     if (message.reactions.isNotEmpty()) {
@@ -218,12 +236,16 @@ private fun MessageContent(
                         .sizeIn(minWidth = MinTouchTarget, minHeight = MinTouchTarget),
                     contentAlignment = Alignment.Center,
                 ) {
-                    val outline = if (chip.reactedByMe) Modifier.border(1.dp, MoltenAmber, PillShape) else Modifier
-                    ChatLabel(
-                        "${chip.emoji}  ${chip.count}",
-                        outline.background(SurfaceHover, PillShape).padding(horizontal = Md, vertical = Xs),
-                        TextPrimary,
-                    )
+                    val fill = if (chip.reactedByMe) MoltenAmber.copy(alpha = 0.14f) else SurfaceSlate
+                    Box(
+                        Modifier.background(fill, PillShape).height(28.dp).padding(horizontal = Md),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ChatLabel(
+                            "${chip.emoji}  ${chip.count}",
+                            color = if (chip.reactedByMe) MoltenAmber else TextPrimary,
+                        )
+                    }
                 }
             }
         }

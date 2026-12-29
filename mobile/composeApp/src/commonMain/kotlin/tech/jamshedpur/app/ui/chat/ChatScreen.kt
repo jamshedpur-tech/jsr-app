@@ -3,6 +3,7 @@ package tech.jamshedpur.app.ui.chat
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,6 +18,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import tech.jamshedpur.app.ui.theme.*
 
@@ -77,7 +79,10 @@ private fun Timeline(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Spacer(Modifier.weight(1f).height(1.dp).background(HairlineBorder))
-                    ChatLabel(item.label, Modifier.widthIn(max = 220.dp))
+                    ChatLabel(
+                        item.label.uppercase(), Modifier.widthIn(max = 220.dp),
+                        TextMuted, BadgeLabel.copy(fontSize = 11.sp),
+                    )
                     Spacer(Modifier.weight(1f).height(1.dp).background(HairlineBorder))
                 }
                 is ChatTimelineItem.MessageItem -> MessageRow(
@@ -97,28 +102,27 @@ private fun Timeline(
 @Composable
 private fun JumpToBottomPill(unread: Int, onClick: () -> Unit) {
     Row(
-        Modifier.clip(PillShape).background(MoltenAmber).clickable(onClick = onClick)
+        Modifier.clip(PillShape).background(SurfaceSlate).border(1.dp, HairlineBorder, PillShape)
+            .clickable(onClick = onClick)
             .heightIn(min = MinTouchTarget).padding(horizontal = Lg),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Sm),
     ) {
-        Icon(JsrIcons.ArrowDown, null, tint = CanvasBlack)
-        ChatLabel(if (unread > 0) "$unread unread" else "Jump to latest", color = CanvasBlack, style = MessageAuthor)
+        ChatLabel(if (unread > 0) "↓ $unread new" else "Jump to latest", color = TextPrimary, style = MessageAuthor)
     }
 }
 
 @Composable
 private fun WelcomeCard(channel: String, announcement: Boolean, modifier: Modifier) {
-    OledCard(modifier.padding(Lg).widthIn(max = 480.dp).fillMaxWidth()) {
+    Column(modifier.padding(Lg).widthIn(max = 480.dp).fillMaxWidth()) {
         Icon(
             if (announcement) JsrIcons.Megaphone else JsrIcons.Hash, null,
-            Modifier.background(MoltenAmberGlow, BubbleShape).padding(Md), tint = MoltenAmber,
+            Modifier.size(32.dp), tint = MoltenAmber,
         )
         Spacer(Modifier.height(Md))
         ChatLabel("Welcome to #$channel", color = TextPrimary, style = ChannelHeader)
         Text(
             if (announcement) "Channel announcements will appear here." else "This is the start of the conversation.",
-            style = MessageBody, color = TextSecondary,
+            style = SubtitleText, color = TextSecondary,
         )
     }
 }

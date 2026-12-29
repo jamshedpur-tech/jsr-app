@@ -27,12 +27,12 @@ fun ConnectionStatusBanner(message: String?, modifier: Modifier = Modifier) {
                 else -> MoltenAmber
             }
             Row(
-                Modifier.fillMaxWidth().background(SurfaceSlate).padding(horizontal = Lg, vertical = Sm),
+                Modifier.fillMaxWidth().heightIn(min = 28.dp).background(SurfaceObsidian).padding(horizontal = Lg),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Sm),
             ) {
                 Spacer(Modifier.size(Sm).background(accent, PillShape))
-                ChatLabel(status, color = TextPrimary)
+                ChatLabel(status, style = TimestampMono)
             }
         } else {
             Spacer(Modifier.fillMaxWidth())

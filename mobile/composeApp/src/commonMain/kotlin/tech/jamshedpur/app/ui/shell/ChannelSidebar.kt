@@ -25,10 +25,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -41,7 +37,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
-import tech.jamshedpur.app.ui.theme.BadgeKind
 import tech.jamshedpur.app.ui.theme.BadgeLabel
 import tech.jamshedpur.app.ui.theme.ChannelHeader
 import tech.jamshedpur.app.ui.theme.HairlineBorder
@@ -51,23 +46,20 @@ import tech.jamshedpur.app.ui.theme.Md
 import tech.jamshedpur.app.ui.theme.MessageAuthor
 import tech.jamshedpur.app.ui.theme.MessageBody
 import tech.jamshedpur.app.ui.theme.MinTouchTarget
-import tech.jamshedpur.app.ui.theme.MoltenAmber
 import tech.jamshedpur.app.ui.theme.OledAvatar
 import tech.jamshedpur.app.ui.theme.OledIconButton
-import tech.jamshedpur.app.ui.theme.OledPillBadge
-import tech.jamshedpur.app.ui.theme.PillShape
 import tech.jamshedpur.app.ui.theme.Sm
 import tech.jamshedpur.app.ui.theme.SurfaceHover
 import tech.jamshedpur.app.ui.theme.SurfaceObsidian
-import tech.jamshedpur.app.ui.theme.SurfaceSlate
+import tech.jamshedpur.app.ui.theme.SupportingText
+import tech.jamshedpur.app.ui.theme.TextMuted
 import tech.jamshedpur.app.ui.theme.TextPrimary
 import tech.jamshedpur.app.ui.theme.TextSecondary
 import tech.jamshedpur.app.ui.theme.Xs
 
 private val ChannelRowShape = RoundedCornerShape(Sm)
-private val SelectedBarWidth = 3.dp
 private val ChannelIconSize = 20.dp
-private val FooterAvatarSize = 36.dp
+private val FooterAvatarSize = 32.dp
 
 /** Channel list for the selected community, with a header and the current-user footer. */
 @Composable
@@ -190,40 +182,19 @@ private fun CommunityHeader(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            MemberCountPill(community.memberCount)
+            Text(
+                text = "${formatCompactCount(community.memberCount)} members",
+                style = SupportingText,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         OledIconButton(
             icon = JsrIcons.ShareInvite,
             contentDescription = "Share invite to ${community.name}",
             onClick = onShareInvite,
             tint = TextSecondary,
-        )
-    }
-}
-
-@Composable
-private fun MemberCountPill(memberCount: Int) {
-    val label = if (memberCount == 1) "1 member" else "${formatCompactCount(memberCount)} members"
-    Row(
-        Modifier
-            .background(SurfaceHover, PillShape)
-            .padding(horizontal = Sm, vertical = 2.dp),
-        horizontalArrangement = Arrangement.spacedBy(Xs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(
-            imageVector = JsrIcons.Users,
-            contentDescription = null,
-            modifier = Modifier.size(14.dp),
-            tint = TextSecondary,
-        )
-        Text(
-            text = label,
-            modifier = Modifier.weight(1f, fill = false),
-            style = BadgeLabel,
-            color = TextSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -250,17 +221,6 @@ private fun ChannelRow(
             .heightIn(min = MinTouchTarget)
             .clip(ChannelRowShape)
             .background(if (isSelected) SurfaceHover else Color.Transparent)
-            .drawBehind {
-                if (isSelected) {
-                    val w = SelectedBarWidth.toPx()
-                    drawRoundRect(
-                        color = MoltenAmber,
-                        topLeft = Offset(0f, size.height * 0.2f),
-                        size = Size(w, size.height * 0.6f),
-                        cornerRadius = CornerRadius(w / 2f),
-                    )
-                }
-            }
             .clickable(onClickLabel = "Open channel", role = Role.Tab, onClick = onClick)
             .semantics {
                 contentDescription = description
@@ -274,7 +234,7 @@ private fun ChannelRow(
             imageVector = if (channel.isAnnouncement) JsrIcons.Megaphone else JsrIcons.Hash,
             contentDescription = null,
             modifier = Modifier.size(ChannelIconSize),
-            tint = textColor,
+            tint = TextMuted,
         )
         Text(
             text = channel.name,
@@ -286,11 +246,7 @@ private fun ChannelRow(
             overflow = TextOverflow.Ellipsis,
         )
         if (channel.slowmodeSec > 0) {
-            OledPillBadge(
-                label = formatSlowmode(channel.slowmodeSec),
-                kind = BadgeKind.Slowmode,
-                modifier = Modifier.clearAndSetSemantics {},
-            )
+            Icon(JsrIcons.Clock, null, Modifier.size(14.dp), tint = TextMuted)
         }
         if (channel.mentionCount > 0) {
             MentionBadge(
@@ -310,75 +266,42 @@ private fun UserFooter(
     label: String,
     onOpenSettings: () -> Unit,
 ) {
-    val handleText = "@" + handle.removePrefix("@")
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .background(SurfaceSlate)
-            .drawBehind {
-                drawLine(
-                    color = HairlineBorder,
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, 0f),
-                    strokeWidth = 1.dp.toPx(),
-                )
-            }
-            .padding(start = Md, end = Xs, top = Sm, bottom = Xs),
+    val online = status == ConnectionStatus.Online
+    Box(Modifier.fillMaxWidth().height(1.dp).background(HairlineBorder))
+    Row(
+        Modifier.fillMaxWidth().background(SurfaceObsidian)
+            .clickable(role = Role.Button, onClick = onOpenSettings)
+            .heightIn(min = MinTouchTarget)
+            .padding(Md),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Sm),
     ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(end = Sm)
-                .semantics(mergeDescendants = true) {},
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Sm),
-        ) {
-            ConnectionDot(status)
+        OledAvatar(
+            initials = initials,
+            size = FooterAvatarSize,
+            seedKey = handle,
+            online = online,
+            cutoutColor = SurfaceObsidian,
+        )
+        Column(Modifier.weight(1f)) {
             Text(
-                text = label.ifBlank { defaultConnectionLabel(status) },
-                modifier = Modifier.weight(1f),
-                style = BadgeLabel,
-                color = connectionColor(status),
+                text = displayName.ifBlank { "@" + handle.removePrefix("@") },
+                style = MessageAuthor,
+                color = TextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-        }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = MinTouchTarget),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Sm),
-        ) {
-            OledAvatar(initials = initials, size = FooterAvatarSize)
-            Column(
-                Modifier
-                    .weight(1f)
-                    .semantics(mergeDescendants = true) {},
-            ) {
+            if (!online) {
                 Text(
-                    text = displayName.ifBlank { handleText },
-                    style = MessageAuthor,
-                    color = TextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = handleText,
-                    style = BadgeLabel,
-                    fontWeight = FontWeight.Normal,
-                    color = TextSecondary,
+                    text = label.ifBlank { defaultConnectionLabel(status) },
+                    style = SupportingText,
+                    color = connectionColor(status),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            OledIconButton(
-                icon = JsrIcons.Settings,
-                contentDescription = "User settings",
-                onClick = onOpenSettings,
-                tint = TextSecondary,
-            )
         }
+        Icon(JsrIcons.Settings, "Open settings", tint = TextSecondary)
     }
 }
 
