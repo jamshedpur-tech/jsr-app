@@ -375,7 +375,14 @@ FOR UPDATE OF p`, in.PinID).Scan(&authorID, &category, &expiresAt, &st.CreatedAt
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("load vote: %w", err)
 		}
-		counted := !in.Voter.Shadowbanned
+		var voterSB bool
+		if err := tx.QueryRow(ctx, `SELECT is_shadowbanned FROM users WHERE id = $1 FOR SHARE`, in.Voter.ID).Scan(&voterSB); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("load voter: %w", err)
+		}
+		counted := !voterSB
 		if hadVote && int32(prev) == in.Value && (prevCounted || !counted) {
 			res.Pin, err = getPin(ctx, tx, whereByID, in.Voter.ID, in.PinID)
 			if err == nil && !prevCounted {
