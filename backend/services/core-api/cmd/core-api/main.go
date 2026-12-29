@@ -20,8 +20,12 @@ import (
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/natsub"
 	"github.com/jamshedpur-tech/jsr-app/backend/pkg/snowflake"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/auth"
+	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/communities"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/config"
+	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/messages"
+	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/outbox"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/reports"
+	syncsvc "github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/sync"
 	"github.com/jamshedpur-tech/jsr-app/backend/services/core-api/internal/users"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -34,6 +38,11 @@ func main() {
 		slog.Error("core-api stopped", "error", err)
 		os.Exit(1)
 	}
+}
+
+func userIDFromCtx(ctx context.Context) (int64, bool) {
+	claims, ok := auth.ClaimsFromContext(ctx)
+	return claims.UserID, ok
 }
 
 func run() error {
@@ -111,6 +120,27 @@ func run() error {
 	a := auth.Handler{DB: pool, IDs: ids, Signer: signer, Config: c, Google: &auth.Google{ClientID: c.GoogleClientID}, OTPRate: otp}
 	a.Register(mux)
 	require := auth.RequireAuth(verifier)
+	logger := slog.Default()
+	communities.NewService(communities.NewPGStore(pool), ids, communities.NewValkeyPresence(vk), logger).
+		RegisterRoutes(mux, require, userIDFromCtx)
+	syncsvc.NewService(syncsvc.NewPGStore(pool), logger).RegisterRoutes(mux, require, userIDFromCtx)
+
+	relay := outbox.New(outbox.NewPGStore(pool), js, outbox.Options{Logger: logger})
+	msg, err := messages.New(messages.Config{
+		Store: mentionStore{Store: messages.NewPGStore(pool), pool: pool},
+		IDs:   ids,
+		Slowmode: &messages.FallbackSlowmode{
+			Primary:  messages.NewValkeySlowmode(vk),
+			Fallback: messages.NewMemorySlowmode(time.Now),
+		},
+		OutboxWake: relay.WakeCh(),
+		Logger:     logger,
+	})
+	if err != nil {
+		return err
+	}
+	msg.RegisterRoutes(mux, require, userIDFromCtx)
+
 	u := users.Handler{DB: pool}
 	mux.Handle("PATCH /v1/users/me", require(http.HandlerFunc(u.Update)))
 	mux.Handle("POST /v1/devices/push-token", require(http.HandlerFunc(u.PushToken)))
@@ -133,6 +163,17 @@ func run() error {
 		httpx.Logger(nil), httpx.Recover(nil), httpx.CORS(nil),
 		httpx.RateLimit(rate, key), httpx.RateLimit(otpIP, otpOnly))
 	srv := http.Server{Addr: ":" + c.Port, Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
+	// Join the relay before closing NATS and Postgres, including on listen failure.
+	relayDone := make(chan struct{})
+	go func() {
+		defer close(relayDone)
+		relay.Run(ctx)
+	}()
+	defer func() {
+		stop()
+		<-relayDone
+	}()
+
 	done := make(chan error, 1)
 	go func() { done <- srv.ListenAndServe() }()
 	select {
