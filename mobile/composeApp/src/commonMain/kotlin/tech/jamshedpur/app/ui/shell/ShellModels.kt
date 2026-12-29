@@ -83,7 +83,19 @@ internal fun initialsOf(name: String): String =
         .split(' ', '-', '_')
         .filter { it.isNotEmpty() }
         .take(2)
-        .joinToString("") { it.first().uppercase() }
+        .joinToString("") { it.takeCodePoints(1).uppercase() }
+
+internal fun String.takeCodePoints(count: Int): String {
+    var end = 0
+    repeat(count) {
+        if (end == length) return this
+        if (this[end].isHighSurrogate() && getOrNull(end + 1)?.isLowSurrogate() == true) {
+            end++
+        }
+        end++
+    }
+    return substring(0, end)
+}
 
 /** Lowercase ASCII slug with single dashes, e.g. "NIT Jamshedpur Devs" -> "nit-jamshedpur-devs". */
 internal fun slugify(name: String): String {

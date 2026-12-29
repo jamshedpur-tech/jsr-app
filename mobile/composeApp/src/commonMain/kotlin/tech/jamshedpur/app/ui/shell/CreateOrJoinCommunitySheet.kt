@@ -308,7 +308,11 @@ private fun CreateForm(
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Description (optional)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
             supportingText = {
-                Text("${description.length}/$CommunityDescriptionMaxLength", maxLines = 1)
+                Text(
+                    "${description.length}/$CommunityDescriptionMaxLength",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             },
             minLines = 2,
             maxLines = 4,

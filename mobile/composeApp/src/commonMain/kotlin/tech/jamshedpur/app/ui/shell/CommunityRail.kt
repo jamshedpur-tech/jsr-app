@@ -249,13 +249,13 @@ private fun RailCommunityItem(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = community.iconInitials.ifBlank { initialsOf(community.name) }.take(3),
+                    text = community.iconInitials.ifBlank { initialsOf(community.name) }.takeCodePoints(3),
                     modifier = Modifier.padding(horizontal = Xs).clearAndSetSemantics {},
                     color = if (isSelected) CanvasBlack else TextPrimary,
                     style = MessageAuthor,
                     autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 16.sp),
                     maxLines = 1,
-                    overflow = TextOverflow.Clip,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             if (community.mentionCount > 0) {

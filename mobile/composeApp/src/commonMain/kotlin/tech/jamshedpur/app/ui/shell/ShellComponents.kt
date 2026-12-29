@@ -81,6 +81,7 @@ internal fun MentionBadge(
             fontWeight = FontWeight.Bold,
             color = CanvasBlack,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
